@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { evaluate, evaluateDefs, precedence, toText, type Expr } from "./expr";
-import { LEVELS, PLANE, computeShot, holePosition, type Level } from "./levels";
+import { LEVELS, PLANE, computeShot, generateHole, type Hole, type Level } from "./levels";
 
 const PEEK_COST = 0.5;
 const MAX_SHOTS = 10;
@@ -13,7 +13,7 @@ type Shot = { values: Record<string, number>; landing: Point; status: "ok" | "in
 type Peek = { label: string; value: number };
 
 function initValues(level: Level) {
-  return Object.fromEntries(level.sliders.map((s) => [s.name, s.init]));
+  return Object.fromEntries(level.free.map((s) => [s.name, Math.min(s.max, Math.max(s.min, 0))]));
 }
 
 function fmt(n: number, digits = 2) {
@@ -59,7 +59,7 @@ function Formula(props: FormulaProps) {
   let body: React.ReactNode;
   switch (e.kind) {
     case "num":
-      body = <span className="text-amber-300/90">{e.value}</span>;
+      body = <span className="text-amber-300/90">{e.value < 0 ? `(−${-e.value})` : e.value}</span>;
       break;
     case "var":
       body = <span className="italic text-sky-300">{e.name}</span>;
@@ -318,7 +318,7 @@ function Plane({
 
 /* ---------------- Best-score persistence (per-viewer convenience) ---------------- */
 
-const STORE_KEY = "function-golf-best";
+const STORE_KEY = "function-golf-best-v2";
 const bestListeners = new Set<() => void>();
 function subscribeBest(cb: () => void) {
   bestListeners.add(cb);
@@ -349,10 +349,19 @@ function saveBest(b: Record<number, number>) {
 
 /* ---------------- Game ---------------- */
 
-export default function FunctionGolf() {
+// Holes are randomized, so render only in the browser to avoid a server/client mismatch.
+const noopSubscribe = () => () => {};
+export default function FunctionGolfApp() {
+  const mounted = useSyncExternalStore(noopSubscribe, () => true, () => false);
+  if (!mounted) return <div className="min-h-[80vh]" />;
+  return <FunctionGolf />;
+}
+
+function FunctionGolf() {
   const [levelIdx, setLevelIdx] = useState(0);
-  const level = LEVELS[levelIdx];
-  const hole = useMemo(() => holePosition(level), [level]);
+  const [hole, setHole] = useState<Hole>(() => generateHole(LEVELS[0]));
+  const level = hole.level;
+  const target = hole.target;
 
   const [values, setValues] = useState<Record<string, number>>(() => initValues(LEVELS[0]));
   const [shots, setShots] = useState<Shot[]>([]);
@@ -371,6 +380,7 @@ export default function FunctionGolf() {
 
   const goTo = useCallback((idx: number) => {
     setLevelIdx(idx);
+    setHole(generateHole(LEVELS[idx]));
     setValues(initValues(LEVELS[idx]));
     setShots([]);
     setPeeks([]);
@@ -380,10 +390,10 @@ export default function FunctionGolf() {
 
   const swing = () => {
     if (busy) return;
-    const { y, z } = computeShot(level, values);
+    const { y, z } = computeShot(hole, values);
     let status: Shot["status"] = "ok";
     if (!Number.isFinite(y) || !Number.isFinite(z)) status = "lost";
-    else if (Math.hypot(y - hole.y, z - hole.z) <= level.radius) status = "in";
+    else if (Math.hypot(y - target.y, z - target.z) <= level.radius) status = "in";
     else if (Math.abs(y) > PLANE || Math.abs(z) > PLANE) status = "ob";
     setShots((s) => [...s, { values: { ...values }, landing: { y, z }, status }]);
     setFlight({ from: { y: 0, z: 0 }, to: { y, z } });
@@ -401,7 +411,7 @@ export default function FunctionGolf() {
 
   const peek = (e: Expr, label?: string) => {
     if (busy) return;
-    const env = evaluateDefs(level.defs, values);
+    const env = evaluateDefs(hole.defs, values);
     setPeeks((p) => [{ label: label ?? toText(e), value: evaluate(e, env) }, ...p]);
   };
 
@@ -417,7 +427,7 @@ export default function FunctionGolf() {
           <h1 className="text-3xl font-bold tracking-tight text-white sm:text-4xl">Function Golf</h1>
           <p className="mt-1 max-w-xl text-sm text-white/50">
             Tune the variables so the point (<i>y</i>, <i>z</i>) lands in the hole. Every swing costs a
-            stroke. Click any piece of a formula to peek at its current value for half a stroke.
+            stroke. Click any piece of a formula to peek at its current value for half a stroke. Each hole has exactly one perfect setting of its two sliders, and the constants change every time you play.
           </p>
         </div>
         <div className="font-mono text-sm text-white/60">
@@ -455,7 +465,7 @@ export default function FunctionGolf() {
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         {/* left: plane */}
         <div className="relative">
-          <Plane level={level} hole={hole} shots={shots} flight={flight} onFlightDone={onFlightDone} />
+          <Plane level={level} hole={target} shots={shots} flight={flight} onFlightDone={onFlightDone} />
           {finished && (
             <div className="absolute inset-0 flex items-center justify-center rounded-2xl bg-black/55 backdrop-blur-[2px]">
               <div className="mx-4 rounded-2xl border border-white/10 bg-[#111] p-6 text-center shadow-xl">
@@ -481,7 +491,7 @@ export default function FunctionGolf() {
                     onClick={() => goTo(levelIdx)}
                     className="rounded-lg border border-white/15 px-4 py-2 text-sm text-white/70 hover:text-white"
                   >
-                    Replay
+                    New pin
                   </button>
                   {levelIdx < LEVELS.length - 1 && (
                     <button
@@ -518,7 +528,7 @@ export default function FunctionGolf() {
             <p className="mb-4 text-sm text-white/45">{level.blurb}</p>
 
             <div className="space-y-2">
-              {level.defs.map((d) => (
+              {hole.defs.map((d) => (
                 <FormulaLine
                   key={d.name}
                   id={`def-${d.name}`}
@@ -531,14 +541,14 @@ export default function FunctionGolf() {
                   peekRoot
                 />
               ))}
-              <FormulaLine id="y" label="y" e={level.y} hover={hover} setHover={setHover} onPeek={peek} disabled={busy} />
-              <FormulaLine id="z" label="z" e={level.z} hover={hover} setHover={setHover} onPeek={peek} disabled={busy} />
+              <FormulaLine id="y" label="y" e={hole.y} hover={hover} setHover={setHover} onPeek={peek} disabled={busy} />
+              <FormulaLine id="z" label="z" e={hole.z} hover={hover} setHover={setHover} onPeek={peek} disabled={busy} />
             </div>
           </div>
 
           <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-5">
             <div className="space-y-4">
-              {level.sliders.map((s) => (
+              {level.free.map((s) => (
                 <label key={s.name} className="flex items-center gap-3">
                   <span className="w-5 font-mono text-lg italic text-sky-300">{s.name}</span>
                   <input
@@ -589,7 +599,7 @@ export default function FunctionGolf() {
                   ? "Lost ball: a function was undefined at those settings."
                   : `Landed at (${fmt(lastShot.landing.y)}, ${fmt(lastShot.landing.z)})${
                       lastShot.status === "ob" ? ", out of bounds" : ""
-                    }, ${fmt(Math.hypot(lastShot.landing.y - hole.y, lastShot.landing.z - hole.z))} from the pin.`}
+                    }, ${fmt(Math.hypot(lastShot.landing.y - target.y, lastShot.landing.z - target.z))} from the pin.`}
               </p>
             )}
           </div>
@@ -624,7 +634,7 @@ export default function FunctionGolf() {
                         className="w-full text-left text-white/60 hover:text-white disabled:hover:text-white/60"
                       >
                         {i + 1}.{" "}
-                        {level.sliders.map((sl) => `${sl.name}=${fmt(s.values[sl.name])}`).join(" ")}
+                        {level.free.map((sl) => `${sl.name}=${fmt(s.values[sl.name])}`).join(" ")}
                         <span className="text-white/35">
                           {" → "}
                           {s.status === "lost" ? "lost" : `(${fmt(s.landing.y, 1)}, ${fmt(s.landing.z, 1)})`}
