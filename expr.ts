@@ -1,11 +1,25 @@
 // Tiny expression tree used by Function Golf: evaluation + structure for rendering.
 
 export type Expr =
-  | { kind: "num"; value: number }
+  /** `mask`: shown as this label instead of the value; `reveal`: a formerly hidden constant, now shown. */
+  | { kind: "num"; value: number; mask?: string; reveal?: boolean }
   | { kind: "var"; name: string }
   | { kind: "bin"; op: "+" | "-" | "*" | "/" | "^"; left: Expr; right: Expr }
   | { kind: "neg"; arg: Expr }
-  | { kind: "fn"; fn: "sin" | "cos" | "exp" | "sqrt" | "abs"; arg: Expr };
+  | { kind: "fn"; fn: FnName; arg: Expr }
+  /** A call to a function the player chooses (e.g. f), resolved at evaluation time. */
+  | { kind: "call"; name: string; arg: Expr };
+
+export type FnName = "sin" | "cos" | "exp" | "sqrt" | "abs";
+export type FnEnv = Record<string, FnName>;
+
+export const FUNCS: Record<FnName, (x: number) => number> = {
+  sin: Math.sin,
+  cos: Math.cos,
+  exp: Math.exp,
+  sqrt: Math.sqrt,
+  abs: Math.abs,
+};
 
 export const num = (value: number): Expr => ({ kind: "num", value });
 export const v = (name: string): Expr => ({ kind: "var", name });
@@ -24,28 +38,27 @@ export const cos = (a: Arg): Expr => ({ kind: "fn", fn: "cos", arg: lift(a) });
 export const exp = (a: Arg): Expr => ({ kind: "fn", fn: "exp", arg: lift(a) });
 export const sqrt = (a: Arg): Expr => ({ kind: "fn", fn: "sqrt", arg: lift(a) });
 export const abs = (a: Arg): Expr => ({ kind: "fn", fn: "abs", arg: lift(a) });
+export const call = (name: string, a: Arg): Expr => ({ kind: "call", name, arg: lift(a) });
 
 export type Env = Record<string, number>;
 
-export function evaluate(e: Expr, env: Env): number {
+export function evaluate(e: Expr, env: Env, fns: FnEnv = {}): number {
   switch (e.kind) {
     case "num":
       return e.value;
     case "var":
       return env[e.name] ?? NaN;
     case "neg":
-      return -evaluate(e.arg, env);
-    case "fn": {
-      const a = evaluate(e.arg, env);
-      return e.fn === "sin" ? Math.sin(a)
-        : e.fn === "cos" ? Math.cos(a)
-        : e.fn === "exp" ? Math.exp(a)
-        : e.fn === "sqrt" ? Math.sqrt(a)
-        : Math.abs(a);
+      return -evaluate(e.arg, env, fns);
+    case "fn":
+      return FUNCS[e.fn](evaluate(e.arg, env, fns));
+    case "call": {
+      const f = fns[e.name];
+      return f ? FUNCS[f](evaluate(e.arg, env, fns)) : NaN;
     }
     case "bin": {
-      const l = evaluate(e.left, env);
-      const r = evaluate(e.right, env);
+      const l = evaluate(e.left, env, fns);
+      const r = evaluate(e.right, env, fns);
       switch (e.op) {
         case "+": return l + r;
         case "-": return l - r;
@@ -58,9 +71,9 @@ export function evaluate(e: Expr, env: Env): number {
 }
 
 /** Evaluate intermediate definitions in order, returning the full environment. */
-export function evaluateDefs(defs: { name: string; expr: Expr }[], env: Env): Env {
+export function evaluateDefs(defs: { name: string; expr: Expr }[], env: Env, fns: FnEnv = {}): Env {
   const out = { ...env };
-  for (const d of defs) out[d.name] = evaluate(d.expr, out);
+  for (const d of defs) out[d.name] = evaluate(d.expr, out, fns);
   return out;
 }
 
@@ -76,13 +89,15 @@ export function precedence(e: Expr): number {
 export function toText(e: Expr): string {
   switch (e.kind) {
     case "num":
-      return String(e.value);
+      return e.mask ?? String(e.value);
     case "var":
       return e.name;
     case "neg":
       return "-" + wrap(e.arg, precedence(e.arg) < 3);
     case "fn":
       return `${e.fn}(${toText(e.arg)})`;
+    case "call":
+      return `${e.name}(${toText(e.arg)})`;
     case "bin": {
       const p = PREC[e.op];
       const l = wrap(e.left, precedence(e.left) < p || (e.op === "^" && precedence(e.left) <= p));
@@ -91,6 +106,25 @@ export function toText(e: Expr): string {
       return e.op === "^" ? `${l}^${r}` : `${l} ${sym} ${r}`;
     }
   }
+}
+
+/** Names of all variables an expression references directly. */
+export function varsOf(e: Expr, out: Set<string> = new Set()): Set<string> {
+  switch (e.kind) {
+    case "var":
+      out.add(e.name);
+      break;
+    case "neg":
+    case "fn":
+    case "call":
+      varsOf(e.arg, out);
+      break;
+    case "bin":
+      varsOf(e.left, out);
+      varsOf(e.right, out);
+      break;
+  }
+  return out;
 }
 
 function wrap(e: Expr, paren: boolean): string {

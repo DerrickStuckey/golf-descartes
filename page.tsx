@@ -5,7 +5,7 @@ import FunctionGolf from "./game";
 export const metadata: Metadata = {
   title: "Function Golf | Derrick Stuckey",
   description:
-    "A small math puzzle game: tune the variables of two functions so the point (y, z) lands in the hole.",
+    "A small math puzzle game: tune the variables of two functions so the point (x, y) lands in the hole.",
 };
 
 export default function FunctionGolfPage() {
