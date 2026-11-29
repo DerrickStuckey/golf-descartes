@@ -203,14 +203,33 @@ function FormulaLine({ label, e }: { label: string; e: Expr }) {
 
 /* ---------------- The x–y plane ---------------- */
 
-type Flight = { from: Point; to: Point };
+/** `lost`: the shot was undefined (e.g. a divide by zero), so the ball just fades away. */
+type Flight = { from: Point; to: Point; lost: boolean };
 
-function clampToPlane(p: Point): Point {
-  const lim = PLANE - 0.3;
-  if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return { x: 0, y: 0 };
+/** How far past the grid a ball is ever drawn; the margin around the grid is a bit wider. */
+const EDGE = PLANE + 0.9;
+const PAD = 1.9;
+
+/**
+ * Where to draw a landing. Balls slightly off the grid are drawn where they landed;
+ * anything further is pulled in (toward the tee) to just past the edge and marked `far`.
+ */
+function placeOnPlane(p: Point): Point & { far: boolean } {
+  if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return { x: 0, y: 0, far: false };
   const m = Math.max(Math.abs(p.x), Math.abs(p.y));
-  if (m <= lim) return p;
-  return { x: (p.x / m) * lim, y: (p.y / m) * lim };
+  if (m <= EDGE) return { ...p, far: false };
+  return { x: (p.x / m) * EDGE, y: (p.y / m) * EDGE, far: true };
+}
+
+/** Two chevrons pointing away from the tee: "it went further than this". */
+function FarMarker({ at, toward, color }: { at: Point; toward: Point; color: string }) {
+  const angle = (Math.atan2(-toward.y, toward.x) * 180) / Math.PI;
+  return (
+    <g transform={`translate(${at.x} ${-at.y}) rotate(${angle})`} fill="none" stroke={color} strokeWidth={0.09} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M 0.42 -0.2 L 0.62 0 L 0.42 0.2" />
+      <path d="M 0.68 -0.2 L 0.88 0 L 0.68 0.2" opacity={0.6} />
+    </g>
+  );
 }
 
 function Plane({
@@ -271,11 +290,21 @@ function Plane({
   if (flight) {
     const t = progress;
     const ease = 1 - Math.pow(1 - t, 2);
-    const to = clampToPlane(flight.to);
+    if (flight.lost) {
+      // Undefined shot: the ball climbs off the tee and fades out without landing.
+      const rise = ease * 4;
+      ball = (
+        <g opacity={1 - t}>
+          <ellipse cx={0} cy={0} rx={0.3 * (1 - t)} ry={0.18 * (1 - t)} fill="rgba(0,0,0,0.45)" />
+          <circle cx={0} cy={-rise} r={0.28 + t * 0.35} fill="#fff" stroke="rgba(0,0,0,0.3)" strokeWidth={0.04} />
+        </g>
+      );
+    }
+    const to = placeOnPlane(flight.to);
     const gx = flight.from.x + (to.x - flight.from.x) * ease;
     const gy = flight.from.y + (to.y - flight.from.y) * ease;
     const height = Math.sin(Math.PI * t);
-    ball = (
+    if (!flight.lost) ball = (
       <g>
         <ellipse cx={gx} cy={-gy} rx={0.3 + height * 0.2} ry={0.18 + height * 0.1} fill="rgba(0,0,0,0.45)" />
         <circle cx={gx} cy={-gy - height * 2.2} r={0.28 + height * 0.25} fill="#fff" stroke="rgba(0,0,0,0.3)" strokeWidth={0.04} />
@@ -291,7 +320,7 @@ function Plane({
   const tips = showTips
     ? settled.flatMap((s, i) => {
         if (s.status === "lost") return [];
-        const p = clampToPlane(s.landing);
+        const p = placeOnPlane(s.landing);
         const text = describeSettings(level, s.settings);
         const w = text.length * TIP_FONT * 0.6 + 0.4;
         // Alternate above/below to keep neighbours apart, flipping near the edges.
@@ -313,7 +342,7 @@ function Plane({
 
   return (
     <svg
-      viewBox={`${-PLANE - 0.5} ${-PLANE - 0.5} ${2 * PLANE + 1} ${2 * PLANE + 1}`}
+      viewBox={`${-PLANE - PAD} ${-PLANE - PAD} ${2 * (PLANE + PAD)} ${2 * (PLANE + PAD)}`}
       className="aspect-square w-full rounded-2xl border border-white/10 bg-[#0d1f17]"
       role="img"
       aria-label={`The x–y plane. The hole is a circle of radius ${level.radius}.`}
@@ -324,6 +353,8 @@ function Plane({
           <stop offset="100%" stopColor="#1f5a37" stopOpacity={0.6} />
         </radialGradient>
       </defs>
+      {/* the grid itself; the darker band around it is off the grid */}
+      <rect x={-PLANE} y={-PLANE} width={2 * PLANE} height={2 * PLANE} fill="rgba(255,255,255,0.025)" stroke="rgba(255,255,255,0.2)" strokeWidth={0.05} />
       {grid}
       <text x={PLANE + 0.1} y={-0.25} fontSize={0.7} textAnchor="end" fill="rgba(255,255,255,0.6)" fontStyle="italic">x</text>
       <text x={0.3} y={-PLANE + 0.5} fontSize={0.7} fill="rgba(255,255,255,0.6)" fontStyle="italic">y</text>
@@ -339,7 +370,7 @@ function Plane({
 
       {/* previous shots */}
       {settled.map((s, i) => {
-        const p = clampToPlane(s.landing);
+        const p = placeOnPlane(s.landing);
         const isLast = s === last;
         if (s.status === "lost") return null;
         return (
@@ -353,8 +384,16 @@ function Plane({
           >
             <circle cx={p.x} cy={-p.y} r={0.65} fill="transparent" />
             <circle cx={p.x} cy={-p.y} r={isLast ? 0.28 : 0.2} fill={s.status === "in" ? "#fff" : s.status === "ob" ? "#fb7185" : "#e5e7eb"} />
+            {p.far && <FarMarker at={p} toward={s.landing} color="#fb7185" />}
             {!showTips && (
-              <text x={p.x + 0.4} y={-p.y - 0.3} fontSize={0.5} fill="rgba(255,255,255,0.7)">
+              // Keep the label on the inward side when the ball is near or past an edge.
+              <text
+                x={p.x > PLANE - 1.5 ? p.x - 0.4 : p.x + 0.4}
+                y={p.y > PLANE - 1 ? -p.y + 0.85 : -p.y - 0.3}
+                textAnchor={p.x > PLANE - 1.5 ? "end" : "start"}
+                fontSize={0.5}
+                fill="rgba(255,255,255,0.7)"
+              >
                 {s.status === "ob" ? `${i + 1} OB` : i + 1}
               </text>
             )}
@@ -532,6 +571,7 @@ function FunctionGolf() {
     setFlight({
       from: { x: 0, y: 0 },
       to: { x, y },
+      lost: status === "lost",
     });
     const nShots = shots.length + 1;
     if (status === "in" || nShots >= MAX_SHOTS) {
@@ -732,7 +772,7 @@ function FunctionGolf() {
             {lastShot && !holed && (
               <p className="mt-3 font-mono text-xs text-white/50">
                 {lastShot.status === "lost"
-                  ? "Lost ball: a function was undefined at those settings."
+                  ? "Undefined at those settings: the ball vanished."
                   : `Landed at (${fmt(lastShot.landing.x)}, ${fmt(lastShot.landing.y)})${
                       lastShot.status === "ob" ? ", out of bounds" : ""
                     }, ${fmt(Math.hypot(lastShot.landing.x - target.x, lastShot.landing.y - target.y))} from the pin.`}
@@ -756,7 +796,7 @@ function FunctionGolf() {
                           {i + 1}. {describeSettings(level, s.settings)}
                           <span className="text-white/35">
                             {" → "}
-                            {s.status === "lost" ? "lost" : `(${fmt(s.landing.x, 1)}, ${fmt(s.landing.y, 1)})`}
+                            {s.status === "lost" ? "undefined" : `(${fmt(s.landing.x, 1)}, ${fmt(s.landing.y, 1)})`}
                           </span>
                         </button>
                       </li>
