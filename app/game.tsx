@@ -650,8 +650,7 @@ function FunctionGolf() {
           </h1>
           <p className="mt-1 max-w-xl text-sm text-white/50">
             Tune the controls so the point (<i>x</i>, <i>y</i>) lands in the hole. Every swing costs a
-            stroke. Each hole has exactly one perfect setting of its two controls. The constants change
-            every time you play, and the ones marked <span className="text-amber-300">?</span> stay hidden until
+            stroke. The constants change every time you play, and the ones marked <span className="text-amber-300">?</span> stay hidden until
             the hole is over.
           </p>
         </div>
