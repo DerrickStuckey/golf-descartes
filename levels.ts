@@ -24,7 +24,6 @@ export type Control = Slider | FnChoice;
 
 export type Level = {
   name: string;
-  blurb: string;
   par: number;
   /**
    * Exactly two controls, one per target coordinate. Each level is built so that,
@@ -55,7 +54,6 @@ export const PLANE = 10; // plane spans [-PLANE, PLANE] on both axes
 export const LEVELS: Level[] = [
   {
     name: "Tee Off",
-    blurb: "x is just a; y is b, shifted by a hidden amount. Get a feel for the green.",
     par: 2,
     free: [s("a", -8, 8), s("b", -8, 8)],
     fixed: { k: [-3, -2, -1, 1, 2, 3] },
@@ -66,7 +64,6 @@ export const LEVELS: Level[] = [
   },
   {
     name: "Shared Slider",
-    blurb: "a feeds both functions, so moving it moves x and y together.",
     par: 3,
     free: [s("a", -5, 5), s("b", -6, 6)],
     fixed: { k: [-2.5, -2, -1.5, 1.5, 2, 2.5], m: [-1.5, -1, 1, 1.5, 2] },
@@ -77,7 +74,6 @@ export const LEVELS: Level[] = [
   },
   {
     name: "Crosswind",
-    blurb: "One slider pulls on both axes; the other only on one.",
     par: 3,
     free: [s("a", -4, 4), s("b", -8, 8)],
     fixed: { k: [-2.5, -2, -1.5, 1.5, 2, 2.5], m: [-3, -2, -1, 1, 2, 3] },
@@ -88,7 +84,6 @@ export const LEVELS: Level[] = [
   },
   {
     name: "Dogleg",
-    blurb: "A hidden power bends the fairway. a only goes forward here.",
     par: 4,
     free: [s("a", 0, 4, 0.1, [0.5, 3.5]), s("b", -8, 8)],
     fixed: { p: [1.5, 2, 2.5, 3], k: [0.5, 1.5, 2, 2.5] },
@@ -99,7 +94,6 @@ export const LEVELS: Level[] = [
   },
   {
     name: "Around the Bend",
-    blurb: "One slider sets the direction, the other the distance.",
     par: 4,
     free: [s("a", -3.1, 3.1, 0.05, [-2.7, 2.7]), s("b", 0, 8, 0.1, [2, 6])],
     fixed: { h: [-3, -2, -1, 1, 2, 3], k: [-3, -2, -1, 1, 2, 3] },
@@ -110,7 +104,6 @@ export const LEVELS: Level[] = [
   },
   {
     name: "Intermediate",
-    blurb: "Meet u, an intermediate variable. Both functions depend on it.",
     par: 5,
     free: [s("a", -4, 4, 0.1, [-2.5, 2.5]), s("b", -6, 6)],
     fixed: { p: [0.5, 1.5, 2], k: [-2, -1, 1, 2], m: [0.5, 1.5, 2] },
@@ -121,7 +114,6 @@ export const LEVELS: Level[] = [
   },
   {
     name: "Two Step",
-    blurb: "A chain: a → u → v → (x, y).",
     par: 5,
     free: [s("a", -4, 4), s("b", -3, 3)],
     fixed: { h: [-2, -1.5, -1, -0.5, 0.5, 1, 1.5, 2] },
@@ -136,7 +128,6 @@ export const LEVELS: Level[] = [
   },
   {
     name: "Bell Bunker",
-    blurb: "A Gaussian bump. Stray too far from the peak and everything flattens.",
     par: 6,
     free: [s("a", -4, 4), s("b", 0, 8, 0.1, [2, 8])],
     fixed: { h: [-1.5, -1, -0.5, 0.5, 1, 1.5], k: [-6, -5, -4, -3, -2] },
@@ -151,7 +142,6 @@ export const LEVELS: Level[] = [
   },
   {
     name: "Club Selection",
-    blurb: "One slider, one choice of club. Pick the right f, then dial in a.",
     par: 6,
     free: [s("a", -4, 4, 0.05, [-3, 3]), fnChoice("f", ["sin", "cos", "exp", "sqrt"])],
     fixed: { h: [-1.5, -1, 1, 1.5], k: [-3, -2, 2, 3] },

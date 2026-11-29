@@ -191,7 +191,7 @@ function Formula({ e, bare = false }: { e: Expr; bare?: boolean }) {
 
 function FormulaLine({ label, e }: { label: string; e: Expr }) {
   return (
-    <div className={`flex flex-wrap items-baseline gap-x-2 font-mono text-base sm:text-lg ${hasMarked(e) ? "pb-7" : ""}`}>
+    <div className={`flex max-w-full flex-wrap items-baseline gap-x-2 font-mono text-base sm:text-lg ${hasMarked(e) ? "pb-7" : ""}`}>
       <span className="px-1 italic text-white">{label}</span>
       <span className="text-white/40">=</span>
       <span className="break-words">
@@ -652,7 +652,7 @@ function FunctionGolf() {
         {/* right: controls */}
         <div className="flex min-w-0 flex-col gap-5">
           <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-5">
-            <div className="mb-1 flex items-baseline justify-between gap-4">
+            <div className="mb-4 flex items-baseline justify-between gap-4">
               <h2 className="font-mono text-sm tracking-widest text-emerald-300/90 uppercase">
                 Hole {levelIdx + 1}: {level.name}
               </h2>
@@ -661,15 +661,16 @@ function FunctionGolf() {
                 {best[levelIdx] !== undefined && ` · best ${fmt(best[levelIdx], 1)}`}
               </span>
             </div>
-            <p className="mb-4 text-sm text-white/45">{level.blurb}</p>
-
             <GuessContext.Provider value={guessCtx}>
               <div className="space-y-3">
                 {shown.defs.map((d) => (
                   <FormulaLine key={d.name} label={d.name} e={d.expr} />
                 ))}
-                <FormulaLine label="x" e={shown.x} />
-                <FormulaLine label="y" e={shown.y} />
+                {/* x and y sit side by side on narrow screens when they fit; always stacked on desktop. */}
+                <div className="flex flex-wrap gap-x-8 gap-y-3 lg:flex-col">
+                  <FormulaLine label="x" e={shown.x} />
+                  <FormulaLine label="y" e={shown.y} />
+                </div>
               </div>
             </GuessContext.Provider>
           </div>
