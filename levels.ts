@@ -1,5 +1,5 @@
 import {
-  num, add, sub, mul, div, pow, sin, cos, exp, neg, call,
+  num, add, sub, mul, div, pow, sin, cos, neg, call,
   evaluate, evaluateDefs, varsOf, type Expr, type Env, type FnEnv, type FnName,
 } from "./expr";
 
@@ -105,6 +105,31 @@ export const LEVELS: Level[] = [
     radius: 0.75,
   },
   {
+    name: "Inflection Point",
+    par: 5,
+    // Three hidden constants against two numbers per shot, and the first shot only
+    // pins down ?1, so working out y's ?2 and ?3 takes at least two shots, and
+    // usually three: subtracting two shots cancels ?2 but leaves a quadratic in ?3,
+    // whose two roots mirror each other around the midpoint of the two b values.
+    // The trick: the curve is point-symmetric about its inflection (?3, ?2), so
+    // y(?3 + d) + y(?3 - d) = 2·?2. Whole-number ?2 and ?3 keep test shots at
+    // whole-number b on recognisable cubes.
+    free: [s("a", -8, 8), s("b", -6, 6)],
+    fixed: { c: [-3, -2, -1, 1, 2, 3], k: [-4, -3, -2, -1, 1, 2, 3, 4], h: [-3, -2, -1, 1, 2, 3] },
+    hide: ["c", "k", "h"],
+    defs: [],
+    x: add("a", "c"),
+    y: add("k", pow(sub("b", "h"), 3)),
+    radius: 0.65,
+    // Keep the pin off the flat stretch around the inflection (where a wide range of b
+    // would sink it without any solving) and off the steep ends (where only one
+    // slider notch could reach it).
+    accept: (env) => {
+      const d = Math.abs(env.b - env.h);
+      return d ** 3 >= 1.2 && 3 * d ** 2 <= 10;
+    },
+  },
+  {
     name: "Around the Bend",
     par: 4,
     free: [s("a", -3.1, 3.1, 0.05, [-2.7, 2.7]), s("b", 0, 8, 0.1, [2, 6])],
@@ -141,20 +166,6 @@ export const LEVELS: Level[] = [
     radius: 0.65,
   },
   {
-    name: "Bell Bunker",
-    par: 6,
-    free: [s("a", -4, 4), s("b", 0, 8, 0.1, [2, 8])],
-    fixed: { h: [-1.5, -1, -0.5, 0.5, 1, 1.5], k: [-6, -5, -4, -3, -2] },
-    defs: [
-      { name: "u", expr: sub("a", "h") },
-      { name: "w", expr: exp(neg(pow("u", 2))) },
-    ],
-    x: add(mul(8, "w"), "k"),
-    y: mul(mul("b", "u"), "w"),
-    radius: 0.6,
-    accept: (env, _x, y) => Math.abs(env.u) >= 0.4 && Math.abs(env.u) <= 1.6 && Math.abs(y) >= 1.5,
-  },
-  {
     name: "Club Selection",
     par: 5,
     free: [s("a", -4, 4, 0.05, [-3, 3]), fnChoice("f", ["sin", "cos", "exp", "abs"])],
@@ -163,31 +174,6 @@ export const LEVELS: Level[] = [
     x: add("a", "h"),
     y: add(mul(3, call("f", "a")), "k"),
     radius: 0.6,
-  },
-  {
-    name: "Inflection Point",
-    par: 5,
-    // Three hidden constants against two numbers per shot, and the first shot only
-    // pins down ?1, so working out y's ?2 and ?3 takes at least two shots, and
-    // usually three: subtracting two shots cancels ?2 but leaves a quadratic in ?3,
-    // whose two roots mirror each other around the midpoint of the two b values.
-    // The trick: the curve is point-symmetric about its inflection (?3, ?2), so
-    // y(?3 + d) + y(?3 - d) = 2·?2. Whole-number ?2 and ?3 keep test shots at
-    // whole-number b on recognisable cubes.
-    free: [s("a", -8, 8), s("b", -6, 6)],
-    fixed: { c: [-3, -2, -1, 1, 2, 3], k: [-4, -3, -2, -1, 1, 2, 3, 4], h: [-3, -2, -1, 1, 2, 3] },
-    hide: ["c", "k", "h"],
-    defs: [],
-    x: add("a", "c"),
-    y: add("k", pow(sub("b", "h"), 3)),
-    radius: 0.65,
-    // Keep the pin off the flat stretch around the inflection (where a wide range of b
-    // would sink it without any solving) and off the steep ends (where only one
-    // slider notch could reach it).
-    accept: (env) => {
-      const d = Math.abs(env.b - env.h);
-      return d ** 3 >= 1.2 && 3 * d ** 2 <= 10;
-    },
   },
 ];
 

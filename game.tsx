@@ -408,7 +408,7 @@ function Plane({
 
 /* ---------------- Best-score persistence (per-viewer convenience) ---------------- */
 
-const STORE_KEY = "function-golf-best-v2";
+const STORE_KEY = "function-golf-best-v3";
 const bestListeners = new Set<() => void>();
 function subscribeBest(cb: () => void) {
   bestListeners.add(cb);
