@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { precedence, type Expr } from "./expr";
 import {
   LEVELS, PLANE, computeShot, generateHole,
@@ -45,25 +45,100 @@ function relPar(d: number) {
 
 /* ---------------- Formula rendering ---------------- */
 
-function Formula({ e }: { e: Expr }) {
-  const child = (c: Expr, paren: boolean) => {
-    const inner = <Formula e={c} />;
+/** Scratchpad guesses for hidden constants, keyed by label. Purely for the player's notes. */
+const GuessContext = createContext<{ guesses: Record<string, string>; setGuess: (label: string, v: string) => void }>({
+  guesses: {},
+  setGuess: () => {},
+});
+
+/** Hangs its content just below the wrapped element without affecting the formula's layout. */
+function Below({ children, below }: { children: React.ReactNode; below: React.ReactNode }) {
+  return (
+    <span className="relative inline-block">
+      {children}
+      {below && (
+        <span className="absolute left-1/2 top-full mt-1 -translate-x-1/2 whitespace-nowrap text-base not-italic">{below}</span>
+      )}
+    </span>
+  );
+}
+
+function GuessBox({ label }: { label: string }) {
+  const { guesses, setGuess } = useContext(GuessContext);
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      value={guesses[label] ?? ""}
+      onChange={(ev) => setGuess(label, ev.target.value)}
+      placeholder="guess"
+      aria-label={`Your guess for ${label}`}
+      className="block w-12 rounded border border-white/10 bg-black/40 px-1 py-0.5 text-center font-mono text-[11px] text-white placeholder:text-white/20"
+    />
+  );
+}
+
+function GuessNote({ label }: { label: string }) {
+  const guess = useContext(GuessContext).guesses[label]?.trim();
+  return guess ? <span className="font-mono text-[11px] text-white/40">guess {guess}</span> : null;
+}
+
+/** A hidden (or just revealed) constant, as a number node with `mask` or `reveal` set. */
+function marked(e: Expr): { label: string; hidden: boolean } | null {
+  if (e.kind !== "num") return null;
+  if (e.mask) return { label: e.mask, hidden: true };
+  if (e.reveal) return { label: e.reveal, hidden: false };
+  return null;
+}
+
+/** The guess box (while hidden) or the player's guess (once revealed) for a marked constant. */
+function underMarked(m: { label: string; hidden: boolean }) {
+  return m.hidden ? <GuessBox label={m.label} /> : <GuessNote label={m.label} />;
+}
+
+function hasMarked(e: Expr): boolean {
+  switch (e.kind) {
+    case "num":
+      return !!marked(e);
+    case "var":
+      return false;
+    case "neg":
+    case "fn":
+    case "call":
+      return hasMarked(e.arg);
+    case "bin":
+      return hasMarked(e.left) || hasMarked(e.right);
+  }
+}
+
+/**
+ * `bare`: render a marked constant without its guess box, because an enclosing
+ * element (e.g. a whole power a^?) carries it instead.
+ */
+function Formula({ e, bare = false }: { e: Expr; bare?: boolean }) {
+  const child = (c: Expr, paren: boolean, childBare = false) => {
+    const inner = <Formula e={c} bare={childBare} />;
     return paren ? <>({inner})</> : inner;
   };
 
   let body: React.ReactNode;
   switch (e.kind) {
-    case "num":
-      body = e.mask ? (
+    case "num": {
+      const m = marked(e);
+      if (!m) {
+        body = <span className="text-amber-300/90">{e.value < 0 ? `(−${-e.value})` : e.value}</span>;
+        break;
+      }
+      const chip = m.hidden ? (
         <span className="rounded bg-amber-300/15 px-1 font-semibold not-italic text-amber-300" title="Hidden constant, revealed when the hole is over">
-          {e.mask}
+          {m.label}
         </span>
       ) : (
-        <span className={e.reveal ? "rounded bg-amber-300/15 px-1 font-semibold text-amber-200" : "text-amber-300/90"}>
-          {e.value < 0 ? `(−${-e.value})` : e.value}
-        </span>
+        <span className="rounded bg-amber-300/15 px-1 font-semibold text-amber-200">{e.value < 0 ? `(−${-e.value})` : e.value}</span>
       );
+      body = bare ? chip : <Below below={underMarked(m)}>{chip}</Below>;
       break;
+    }
     case "var":
       body = <span className="italic text-sky-300">{e.name}</span>;
       break;
@@ -89,12 +164,15 @@ function Formula({ e }: { e: Expr }) {
       const lp = precedence(e.left) < p || (e.op === "^" && precedence(e.left) <= p);
       const rp = e.op !== "^" && (precedence(e.right) < p || (e.op !== "+" && e.op !== "*" && precedence(e.right) === p));
       if (e.op === "^") {
-        body = (
+        // A hidden exponent keeps its box under the whole power so the "?" still reads as a superscript.
+        const m = marked(e.right);
+        const power = (
           <>
             {child(e.left, lp)}
-            <sup className="text-[0.7em]">{child(e.right, false)}</sup>
+            <sup className="text-[0.7em]">{child(e.right, false, !!m)}</sup>
           </>
         );
+        body = m ? <Below below={underMarked(m)}>{power}</Below> : power;
       } else {
         const sym = e.op === "*" ? "·" : e.op === "-" ? "−" : e.op;
         body = (
@@ -113,7 +191,7 @@ function Formula({ e }: { e: Expr }) {
 
 function FormulaLine({ label, e }: { label: string; e: Expr }) {
   return (
-    <div className="flex flex-wrap items-baseline gap-x-2 font-mono text-base sm:text-lg">
+    <div className={`flex flex-wrap items-baseline gap-x-2 font-mono text-base sm:text-lg ${hasMarked(e) ? "pb-7" : ""}`}>
       <span className="px-1 italic text-white">{label}</span>
       <span className="text-white/40">=</span>
       <span className="break-words">
@@ -214,7 +292,7 @@ function Plane({
     ? settled.flatMap((s, i) => {
         if (s.status === "lost") return [];
         const p = clampToPlane(s.landing);
-        const text = `${i + 1} · ${describeSettings(level, s.settings)}`;
+        const text = describeSettings(level, s.settings);
         const w = text.length * TIP_FONT * 0.6 + 0.4;
         // Alternate above/below to keep neighbours apart, flipping near the edges.
         let above = i % 2 === 0;
@@ -415,6 +493,11 @@ function FunctionGolf() {
 
   const [settings, setSettings] = useState<Settings>(() => initSettings(LEVELS[0]));
   const [shots, setShots] = useState<Shot[]>([]);
+  const [guesses, setGuesses] = useState<Record<string, string>>({});
+  const guessCtx = useMemo(
+    () => ({ guesses, setGuess: (label: string, v: string) => setGuesses((g) => ({ ...g, [label]: v })) }),
+    [guesses],
+  );
   const [flight, setFlight] = useState<Flight | null>(null);
   const [card, setCard] = useState<(number | null)[]>(() => LEVELS.map(() => null));
   const bestRaw = useSyncExternalStore(subscribeBest, readBestRaw, () => "{}");
@@ -433,6 +516,7 @@ function FunctionGolf() {
     setHole(generateHole(LEVELS[idx]));
     setSettings(initSettings(LEVELS[idx]));
     setShots([]);
+    setGuesses({});
     setFlight(null);
   }, []);
 
@@ -579,13 +663,15 @@ function FunctionGolf() {
             </div>
             <p className="mb-4 text-sm text-white/45">{level.blurb}</p>
 
-            <div className="space-y-2">
-              {shown.defs.map((d) => (
-                <FormulaLine key={d.name} label={d.name} e={d.expr} />
-              ))}
-              <FormulaLine label="x" e={shown.x} />
-              <FormulaLine label="y" e={shown.y} />
-            </div>
+            <GuessContext.Provider value={guessCtx}>
+              <div className="space-y-3">
+                {shown.defs.map((d) => (
+                  <FormulaLine key={d.name} label={d.name} e={d.expr} />
+                ))}
+                <FormulaLine label="x" e={shown.x} />
+                <FormulaLine label="y" e={shown.y} />
+              </div>
+            </GuessContext.Provider>
           </div>
 
           <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-5">

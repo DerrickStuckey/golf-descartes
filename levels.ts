@@ -167,7 +167,7 @@ export const LEVELS: Level[] = [
 
 /* ---------------- Generating a concrete hole ---------------- */
 
-type Hiding = { mask?: Record<string, string>; reveal?: Set<string> };
+type Hiding = { mask?: Record<string, string>; reveal?: Record<string, string> };
 
 /**
  * Replace fixed variables with numbers, tidying `+ -3` into `- 3` and vice versa.
@@ -182,7 +182,8 @@ export function substitute(e: Expr, fixed: Env, hiding: Hiding = {}): Expr {
       const value = fixed[e.name];
       const mask = hiding.mask?.[e.name];
       if (mask) return { kind: "num", value, mask };
-      return hiding.reveal?.has(e.name) ? { kind: "num", value, reveal: true } : num(value);
+      const reveal = hiding.reveal?.[e.name];
+      return reveal ? { kind: "num", value, reveal } : num(value);
     }
     case "neg":
       return neg(substitute(e.arg, fixed, hiding));
@@ -298,12 +299,13 @@ export function generateHole(level: Level, rng: () => number = Math.random): Hol
     if (!onGreen || !awayFromTee || (level.accept && !level.accept(env, x, y))) continue;
     if (!isUnique(level, fixed, solution, { x, y })) continue;
     const hidden = chooseHidden(level, fixed, rng);
+    const labels = Object.fromEntries(hidden.map((h) => [h.name, h.label]));
     return {
       level,
       fixed,
       solution,
-      ...formulas(level, fixed, { reveal: new Set(hidden.map((h) => h.name)) }),
-      masked: formulas(level, fixed, { mask: Object.fromEntries(hidden.map((h) => [h.name, h.label])) }),
+      ...formulas(level, fixed, { reveal: labels }),
+      masked: formulas(level, fixed, { mask: labels }),
       hidden,
       target: { x, y },
     };

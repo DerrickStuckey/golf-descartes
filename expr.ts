@@ -1,8 +1,8 @@
 // Tiny expression tree used by Function Golf: evaluation + structure for rendering.
 
 export type Expr =
-  /** `mask`: shown as this label instead of the value; `reveal`: a formerly hidden constant, now shown. */
-  | { kind: "num"; value: number; mask?: string; reveal?: boolean }
+  /** `mask`: shown as this label instead of the value; `reveal`: the label of a formerly hidden constant, now shown. */
+  | { kind: "num"; value: number; mask?: string; reveal?: string }
   | { kind: "var"; name: string }
   | { kind: "bin"; op: "+" | "-" | "*" | "/" | "^"; left: Expr; right: Expr }
   | { kind: "neg"; arg: Expr }
