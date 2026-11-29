@@ -17,7 +17,7 @@ function initSettings(level: Level): Settings {
   const settings: Settings = { values: {}, fns: {} };
   for (const c of level.free) {
     if (c.kind === "fn") settings.fns[c.name] = c.options[0];
-    else settings.values[c.name] = Math.min(c.max, Math.max(c.min, 0));
+    else settings.values[c.name] = c.init ?? Math.min(c.max, Math.max(c.min, 0));
   }
   return settings;
 }

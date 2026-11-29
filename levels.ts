@@ -11,6 +11,8 @@ export type Slider = {
   step: number;
   /** Range the hidden solution is drawn from (defaults to the slider range, inset slightly). */
   solve?: [number, number];
+  /** Starting value (defaults to 0, clamped into range). */
+  init?: number;
 };
 
 /** A control that picks which function a named call (e.g. f) uses. */
@@ -41,9 +43,9 @@ export type Level = {
   accept?: (env: Env, x: number, y: number) => boolean;
 };
 
-const s = (name: string, min: number, max: number, step = 0.1, solve?: [number, number]): Slider => ({
-  kind: "slider", name, min, max, step, solve,
-});
+const s = (
+  name: string, min: number, max: number, step = 0.1, solve?: [number, number], init?: number,
+): Slider => ({ kind: "slider", name, min, max, step, solve, init });
 const fnChoice = (name: string, options: FnName[]): FnChoice => ({ kind: "fn", name, options });
 
 export const sliders = (level: Level) => level.free.filter((c): c is Slider => c.kind === "slider");
@@ -103,14 +105,17 @@ export const LEVELS: Level[] = [
     radius: 0.7,
   },
   {
-    name: "Intermediate",
+    name: "Reciprocal",
     par: 5,
-    free: [s("a", -4, 4, 0.1, [-2.5, 2.5]), s("b", -6, 6)],
-    fixed: { p: [0.5, 1.5, 2], k: [-2, -1, 1, 2], m: [0.5, 1.5, 2] },
-    defs: [{ name: "u", expr: add(mul("p", "a"), "k") }],
-    x: add("u", "b"),
-    y: sub(mul("m", exp(div("u", 2))), "b"),
+    free: [s("a", -5, 5, 0.1, undefined, 1), s("b", -6, 6)],
+    fixed: { k: [-6, -5, -4, -3, 3, 4, 5, 6], m: [-3, -2, -1, 1, 2, 3] },
+    defs: [],
+    x: div("k", "a"),
+    y: div(1, add("m", "b")),
     radius: 0.7,
+    // Keep the pin off the asymptotes (where a 0.1 nudge flings the ball) and out of
+    // the band near y = 0, which settings on both sides of b = -m would reach.
+    accept: (env, _x, y) => Math.abs(env.a) >= 0.6 && Math.abs(y) >= 1.2 && Math.abs(y) <= 4,
   },
   {
     name: "Two Step",
