@@ -1,4 +1,4 @@
-// Tiny expression tree used by Function Golf: evaluation + structure for rendering.
+// Tiny expression tree used by Golf DesCartes: evaluation + structure for rendering.
 
 export type Expr =
   /** `mask`: shown as this label instead of the value; `reveal`: the label of a formerly hidden constant, now shown. */

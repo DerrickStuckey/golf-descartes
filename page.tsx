@@ -3,7 +3,7 @@ import Link from "next/link";
 import FunctionGolf from "./game";
 
 export const metadata: Metadata = {
-  title: "Function Golf | Derrick Stuckey",
+  title: "Golf DesCartes | Derrick Stuckey",
   description:
     "A small math puzzle game: tune the variables of two functions so the point (x, y) lands in the hole.",
 };

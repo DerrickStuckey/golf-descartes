@@ -599,7 +599,10 @@ function FunctionGolf() {
     <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
       <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight text-white sm:text-4xl">Function Golf</h1>
+          <h1 className="text-3xl font-bold tracking-tight text-white sm:text-4xl" aria-label="Golf DesCartes">
+            {/* Fade "Des" and the second "e" so it also reads as "Golf Carts". */}
+            Golf <span className="text-white/20">Des</span>Cart<span className="text-white/20">e</span>s
+          </h1>
           <p className="mt-1 max-w-xl text-sm text-white/50">
             Tune the controls so the point (<i>x</i>, <i>y</i>) lands in the hole. Every swing costs a
             stroke. Each hole has exactly one perfect setting of its two controls. The constants change
