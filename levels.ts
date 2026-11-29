@@ -112,21 +112,23 @@ export const LEVELS: Level[] = [
     // usually three: subtracting two shots cancels ?2 but leaves a quadratic in ?3,
     // whose two roots mirror each other around the midpoint of the two b values.
     // The trick: the curve is point-symmetric about its inflection (?3, ?2), so
-    // y(?3 + d) + y(?3 - d) = 2·?2. Whole-number ?2 and ?3 keep test shots at
-    // whole-number b on recognisable cubes.
+    // y(?3 + d) + y(?3 - d) = 2·?2. The cube is divided by 8 so test shots near
+    // b = 0 stay on the grid (unscaled, ~40% of them flew out of bounds), and since
+    // (b - ?3)³/8 = ((b - ?3)/2)³, whole-number test shots still give recognisable
+    // values: 1/8, 1, 27/8, 8.
     free: [s("a", -8, 8), s("b", -6, 6)],
     fixed: { c: [-3, -2, -1, 1, 2, 3], k: [-4, -3, -2, -1, 1, 2, 3, 4], h: [-3, -2, -1, 1, 2, 3] },
     hide: ["c", "k", "h"],
     defs: [],
     x: add("a", "c"),
-    y: add("k", pow(sub("b", "h"), 3)),
+    y: add("k", div(pow(sub("b", "h"), 3), 8)),
     radius: 0.65,
     // Keep the pin off the flat stretch around the inflection (where a wide range of b
     // would sink it without any solving) and off the steep ends (where only one
     // slider notch could reach it).
     accept: (env) => {
       const d = Math.abs(env.b - env.h);
-      return d ** 3 >= 1.2 && 3 * d ** 2 <= 10;
+      return d ** 3 / 8 >= 1.2 && (3 * d ** 2) / 8 <= 10;
     },
   },
   {
