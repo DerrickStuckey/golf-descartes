@@ -118,18 +118,17 @@ export const LEVELS: Level[] = [
     accept: (env, _x, y) => Math.abs(env.a) >= 0.6 && Math.abs(y) >= 1.2 && Math.abs(y) <= 4,
   },
   {
-    name: "Two Step",
+    name: "Tilted Green",
     par: 5,
-    free: [s("a", -4, 4), s("b", -3, 3)],
-    fixed: { h: [-2, -1.5, -1, -0.5, 0.5, 1, 1.5, 2] },
-    defs: [
-      { name: "u", expr: sub("a", "h") },
-      { name: "v", expr: mul("b", "u") },
-    ],
-    x: add("v", mul(2, "u")),
-    y: sub("v", div(pow("u", 3), 4)),
+    // a and b still push the ball in straight lines, just along axes rotated by a
+    // hidden angle t (radians). Kept clear of 0, ±π/2 and ±π, where the tilt would
+    // be nothing, or just a swap or flip of the axes.
+    free: [s("a", -9, 9), s("b", -9, 9)],
+    fixed: { t: [-2.6, -2.2, -1.1, -0.7, -0.4, 0.4, 0.7, 1.1, 2.2, 2.6] },
+    defs: [],
+    x: sub(mul("a", cos("t")), mul("b", sin("t"))),
+    y: add(mul("a", sin("t")), mul("b", cos("t"))),
     radius: 0.65,
-    accept: (env) => Math.abs(env.u) >= 0.5,
   },
   {
     name: "Bell Bunker",
