@@ -168,21 +168,26 @@ export const LEVELS: Level[] = [
     name: "Inflection Point",
     par: 5,
     // Three hidden constants against two numbers per shot, and the first shot only
-    // pins down ?1, so working out y's ?2 and ?3 takes at least two shots.
-    // The trick: the cube root of y is a straight line in b. ?2 is ±1 or ±1/8
-    // (cube roots ±1, ±1/2) and ?3 is a whole number, so test shots at whole-number
-    // b land on recognisable cubes.
+    // pins down ?1, so working out y's ?2 and ?3 takes at least two shots, and
+    // usually three: subtracting two shots cancels ?2 but leaves a quadratic in ?3,
+    // whose two roots mirror each other around the midpoint of the two b values.
+    // The trick: the curve is point-symmetric about its inflection (?3, ?2), so
+    // y(?3 + d) + y(?3 - d) = 2·?2. Whole-number ?2 and ?3 keep test shots at
+    // whole-number b on recognisable cubes.
     free: [s("a", -8, 8), s("b", -6, 6)],
-    fixed: { c: [-3, -2, -1, 1, 2, 3], k: [-1, -0.125, 0.125, 1], h: [-3, -2, -1, 1, 2, 3] },
+    fixed: { c: [-3, -2, -1, 1, 2, 3], k: [-4, -3, -2, -1, 1, 2, 3, 4], h: [-3, -2, -1, 1, 2, 3] },
     hide: ["c", "k", "h"],
     defs: [],
     x: add("a", "c"),
-    y: mul("k", pow(sub("b", "h"), 3)),
+    y: add("k", pow(sub("b", "h"), 3)),
     radius: 0.65,
     // Keep the pin off the flat stretch around the inflection (where a wide range of b
     // would sink it without any solving) and off the steep ends (where only one
     // slider notch could reach it).
-    accept: (env, _x, y) => Math.abs(y) >= 2 && 3 * Math.abs(env.k) * (env.b - env.h) ** 2 <= 8,
+    accept: (env) => {
+      const d = Math.abs(env.b - env.h);
+      return d ** 3 >= 1.2 && 3 * d ** 2 <= 10;
+    },
   },
 ];
 
