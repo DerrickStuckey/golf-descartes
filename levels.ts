@@ -147,7 +147,7 @@ export const LEVELS: Level[] = [
   },
   {
     name: "Club Selection",
-    par: 6,
+    par: 5,
     free: [s("a", -4, 4, 0.05, [-3, 3]), fnChoice("f", ["sin", "cos", "exp", "abs"])],
     fixed: { h: [-3, -2, -1, 1, 2, 3], k: [-3, -2, 2, 3] },
     defs: [],
