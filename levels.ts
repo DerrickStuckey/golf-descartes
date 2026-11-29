@@ -148,14 +148,11 @@ export const LEVELS: Level[] = [
   {
     name: "Club Selection",
     par: 6,
-    free: [s("a", -4, 4, 0.05, [-3, 3]), fnChoice("f", ["sin", "cos", "exp", "sqrt"])],
-    fixed: { h: [-1.5, -1, 1, 1.5], k: [-3, -2, 2, 3] },
-    defs: [
-      { name: "u", expr: sub("a", "h") },
-      { name: "w", expr: call("f", "u") },
-    ],
-    x: add(mul(2, "u"), "w"),
-    y: add(sub(mul(3, "w"), "u"), "k"),
+    free: [s("a", -4, 4, 0.05, [-3, 3]), fnChoice("f", ["sin", "cos", "exp", "abs"])],
+    fixed: { h: [-3, -2, -1, 1, 2, 3], k: [-3, -2, 2, 3] },
+    defs: [],
+    x: add("a", "h"),
+    y: add(mul(3, call("f", "a")), "k"),
     radius: 0.6,
   },
 ];
