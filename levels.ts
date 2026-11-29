@@ -41,6 +41,8 @@ export type Level = {
   radius: number;
   /** Optional extra constraint on a generated solution (e.g. keep away from a degenerate point). */
   accept?: (env: Env, x: number, y: number) => boolean;
+  /** Hide exactly these constants, labelled ?₁, ?₂, … in this order (default: one per equation). */
+  hide?: string[];
 };
 
 const s = (
@@ -156,6 +158,26 @@ export const LEVELS: Level[] = [
     y: add(mul(3, call("f", "a")), "k"),
     radius: 0.6,
   },
+  {
+    name: "Inflection Point",
+    par: 5,
+    // Three hidden constants against two numbers per shot, and the first shot only
+    // pins down ?1, so working out y's ?2 and ?3 takes at least two shots.
+    // The trick: the cube root of y is a straight line in b. ?2 is ±1 or ±1/8
+    // (cube roots ±1, ±1/2) and ?3 is a whole number, so test shots at whole-number
+    // b land on recognisable cubes.
+    free: [s("a", -8, 8), s("b", -6, 6)],
+    fixed: { c: [-3, -2, -1, 1, 2, 3], k: [-1, -0.125, 0.125, 1], h: [-3, -2, -1, 1, 2, 3] },
+    hide: ["c", "k", "h"],
+    defs: [],
+    x: add("a", "c"),
+    y: mul("k", pow(sub("b", "h"), 3)),
+    radius: 0.65,
+    // Keep the pin off the flat stretch around the inflection (where a wide range of b
+    // would sink it without any solving) and off the steep ends (where only one
+    // slider notch could reach it).
+    accept: (env, _x, y) => Math.abs(y) >= 2 && 3 * Math.abs(env.k) * (env.b - env.h) ** 2 <= 8,
+  },
 ];
 
 /* ---------------- Generating a concrete hole ---------------- */
@@ -210,8 +232,8 @@ export type Hole = Formulas & {
 
 /** Pick one fixed constant per equation to hide (a constant shared between equations covers both). */
 function chooseHidden(level: Level, fixed: Env, rng: () => number) {
-  const hidden: string[] = [];
-  for (const eq of [...level.defs.map((d) => d.expr), level.x, level.y]) {
+  const hidden: string[] = level.hide ? [...level.hide] : [];
+  for (const eq of level.hide ? [] : [...level.defs.map((d) => d.expr), level.x, level.y]) {
     const names = [...varsOf(eq)].filter((n) => n in fixed);
     if (names.length === 0 || names.some((n) => hidden.includes(n))) continue;
     hidden.push(choose(names, rng));
