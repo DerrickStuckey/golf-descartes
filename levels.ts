@@ -79,14 +79,20 @@ export const LEVELS: Level[] = [
   {
     name: "Downhill",
     par: 3,
-    // a only goes forward: a² would otherwise give a and -a the same x.
-    // b's range is shifted up because y falls as b rises (y = 7 at b = -?).
-    free: [s("a", 0, 4, 0.1, [0.3, 3.5]), s("b", -4, 16)],
-    fixed: { k: [-6, -5, -4, -3, -2, -1, 1, 2], m: [-3, -2, -1, 1, 2, 3] },
+    // Both outputs are parabolas, so each slider has a mirror image that lands in the
+    // same place. a only goes forward (a and -a give the same x). For y = 7 - (b + ?)²,
+    // b runs 0 to 7 and the pin is only placed where b's mirror, -2? - b, falls
+    // outside that range, so exactly one setting is perfect.
+    free: [s("a", 0, 4, 0.1, [0.3, 3.5]), s("b", 0, 7)],
+    fixed: { k: [-6, -5, -4, -3, -2, -1, 1, 2], m: [-2, -1, 1, 2, 3] },
     defs: [],
     x: add(pow("a", 2), "k"),
-    y: sub(7, add("b", "m")),
+    y: sub(7, pow(add("b", "m"), 2)),
     radius: 0.8,
+    accept: (env) => {
+      const mirror = -2 * env.m - env.b;
+      return mirror < -0.6 || mirror > 7.6;
+    },
   },
   {
     name: "Dogleg",
