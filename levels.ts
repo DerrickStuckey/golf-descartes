@@ -333,3 +333,53 @@ export function computeShot(hole: Hole, { values, fns }: Settings) {
   const env = evaluateDefs(hole.defs, values, fns);
   return { x: evaluate(hole.x, env, fns), y: evaluate(hole.y, env, fns), env };
 }
+
+/* ---------------- Explore mode ---------------- */
+
+/** Explore mode: every landing as one control sweeps its range with the other held fixed. */
+export type CurvePoint = { x: number; y: number };
+export type Curve = {
+  /** Continuous pieces of the curve (broken at undefined points and asymptotes). */
+  segments: CurvePoint[][];
+  /** Discrete landings, one per option, when the swept control is a function choice. */
+  dots: { p: CurvePoint; label: string }[];
+  /** Where the current settings land. */
+  current: CurvePoint | null;
+};
+
+/** Far enough past the plane that the cut is out of view, small enough for SVG to draw. */
+export const CURVE_LIMIT = 60;
+
+export function exploreCurve(hole: Hole, settings: Settings, sweep: Control): Curve {
+  const at = (s: Settings) => {
+    const p = computeShot(hole, s);
+    return Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : null;
+  };
+  const current = at(settings);
+  if (sweep.kind === "fn") {
+    const dots = sweep.options.flatMap((o) => {
+      const p = at({ ...settings, fns: { ...settings.fns, [sweep.name]: o } });
+      return p ? [{ p, label: o }] : [];
+    });
+    return { segments: [], dots, current };
+  }
+  const N = 600;
+  const segments: CurvePoint[][] = [];
+  let seg: CurvePoint[] = [];
+  let prev: CurvePoint | null = null;
+  for (let i = 0; i <= N; i++) {
+    const v = sweep.min + ((sweep.max - sweep.min) * i) / N;
+    const p = at({ ...settings, values: { ...settings.values, [sweep.name]: v } });
+    const usable = p && Math.abs(p.x) <= CURVE_LIMIT && Math.abs(p.y) <= CURVE_LIMIT;
+    // A big jump between neighbouring samples means an asymptote: don't draw across it.
+    const jump = usable && prev && Math.hypot(p.x - prev.x, p.y - prev.y) > 8;
+    if (!usable || jump) {
+      if (seg.length > 1) segments.push(seg);
+      seg = [];
+    }
+    if (usable) seg.push(p);
+    prev = usable ? p : null;
+  }
+  if (seg.length > 1) segments.push(seg);
+  return { segments, dots: [], current };
+}

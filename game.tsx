@@ -3,8 +3,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { CONSTANTS, precedence, type Expr } from "./expr";
 import {
-  LEVELS, PLANE, computeShot, generateHole,
-  type Hole, type Level, type Settings, type Slider,
+  CURVE_LIMIT, LEVELS, PLANE, computeShot, exploreCurve, generateHole,
+  type Curve, type Hole, type Level, type Settings, type Slider,
 } from "./levels";
 
 const MAX_SHOTS = 10;
@@ -237,18 +237,51 @@ function FarMarker({ at, toward, color }: { at: Point; toward: Point; color: str
   );
 }
 
+function CurveLayer({ curve }: { curve: Curve }) {
+  const color = "#fbbf24";
+  return (
+    <g pointerEvents="none">
+      {curve.segments.map((seg, i) => (
+        <polyline
+          key={i}
+          points={seg.map((p) => `${p.x},${-p.y}`).join(" ")}
+          fill="none"
+          stroke={color}
+          strokeOpacity={0.85}
+          strokeWidth={0.09}
+          strokeLinejoin="round"
+          strokeLinecap="round"
+        />
+      ))}
+      {curve.dots.map((d) => (
+        <g key={d.label}>
+          <circle cx={d.p.x} cy={-d.p.y} r={0.22} fill={color} />
+          <text x={d.p.x + 0.35} y={-d.p.y - 0.3} fontSize={0.5} fontFamily="ui-monospace, monospace" fill={color}>
+            {d.label}
+          </text>
+        </g>
+      ))}
+      {curve.current && Math.abs(curve.current.x) <= CURVE_LIMIT && Math.abs(curve.current.y) <= CURVE_LIMIT && (
+        <circle cx={curve.current.x} cy={-curve.current.y} r={0.38} fill="none" stroke="#fff" strokeWidth={0.08} />
+      )}
+    </g>
+  );
+}
+
 function Plane({
   level,
   hole,
   shots,
   flight,
   onFlightDone,
+  curve,
 }: {
   level: Level;
   hole: Point;
   shots: Shot[];
   flight: Flight | null;
   onFlightDone: () => void;
+  curve?: Curve | null;
 }) {
   const [progress, setProgress] = useState(0);
   // Hovering (or tapping) any landed ball labels every ball with its settings.
@@ -405,6 +438,7 @@ function Plane({
           </g>
         );
       })}
+      {curve && <CurveLayer curve={curve} />}
       {tips}
       {ball}
     </svg>
@@ -543,6 +577,8 @@ function FunctionGolf() {
     [guesses],
   );
   const [flight, setFlight] = useState<Flight | null>(null);
+  /** Explore mode (unlocked by sinking the ball): which control is held fixed. */
+  const [hold, setHold] = useState<string | null>(null);
   const [card, setCard] = useState<(number | null)[]>(() => LEVELS.map(() => null));
   const bestRaw = useSyncExternalStore(subscribeBest, readBestRaw, () => "{}");
   const best = useMemo(() => parseBest(bestRaw), [bestRaw]);
@@ -552,6 +588,14 @@ function FunctionGolf() {
   const outOfShots = !holed && shots.length >= MAX_SHOTS;
   const finished = (holed || outOfShots) && !flight;
   const busy = !!flight || holed || outOfShots;
+  const exploring = holed && !flight && hold !== null;
+  // While exploring, the controls move again (but there's no swinging).
+  const locked = busy && !exploring;
+  const sweep = exploring ? level.free.find((c) => c.name !== hold) : undefined;
+  const curve = useMemo(
+    () => (exploring && sweep ? exploreCurve(hole, settings, sweep) : null),
+    [exploring, sweep, hole, settings],
+  );
   // Hidden constants stay masked until the hole is over.
   const shown = finished ? hole : hole.masked;
 
@@ -562,6 +606,7 @@ function FunctionGolf() {
     setShots([]);
     setGuesses({});
     setFlight(null);
+    setHold(null);
   }, []);
 
   const swing = () => {
@@ -645,8 +690,8 @@ function FunctionGolf() {
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         {/* left: plane */}
         <div className="relative">
-          <Plane level={level} hole={target} shots={shots} flight={flight} onFlightDone={onFlightDone} />
-          {finished && (
+          <Plane level={level} hole={target} shots={shots} flight={flight} onFlightDone={onFlightDone} curve={curve} />
+          {finished && !exploring && (
             <div className="absolute inset-0 flex items-center justify-center rounded-2xl bg-black/55 backdrop-blur-[2px]">
               <div className="mx-4 rounded-2xl border border-white/10 bg-[#111] p-6 text-center shadow-xl">
                 {holed ? (
@@ -669,7 +714,16 @@ function FunctionGolf() {
                     {hole.hidden.map((h) => `${h.label} = ${fmt(h.value)}`).join(" · ")}
                   </p>
                 )}
-                <div className="mt-4 flex justify-center gap-3">
+                <div className="mt-4 flex flex-wrap justify-center gap-3">
+                  {holed && (
+                    <button
+                      type="button"
+                      onClick={() => setHold(level.free[0].name)}
+                      className="rounded-lg border border-amber-300/40 px-4 py-2 text-sm text-amber-200 hover:border-amber-300/70 hover:text-amber-100"
+                    >
+                      Explore curves
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => goTo(levelIdx)}
@@ -738,7 +792,7 @@ function FunctionGolf() {
                             type="button"
                             role="radio"
                             aria-checked={on}
-                            disabled={busy}
+                            disabled={locked}
                             onClick={() => setSettings((s) => ({ ...s, fns: { ...s.fns, [c.name]: o } }))}
                             className={`rounded-lg border px-3 py-1 font-mono text-sm transition-colors disabled:opacity-50 ${
                               on
@@ -757,12 +811,49 @@ function FunctionGolf() {
                     key={c.name}
                     s={c}
                     value={settings.values[c.name]}
-                    disabled={busy}
+                    disabled={locked}
                     onChange={(n) => setSettings((s) => ({ ...s, values: { ...s.values, [c.name]: n } }))}
                   />
                 ),
               )}
             </div>
+            {exploring && sweep && hold ? (
+              <div className="mt-5 space-y-3">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-sm text-white/60">
+                  Hold fixed:
+                  {level.free.map((c) => (
+                    <button
+                      key={c.name}
+                      type="button"
+                      aria-pressed={hold === c.name}
+                      onClick={() => setHold(c.name)}
+                      className={`rounded-lg border px-3 py-1 italic transition-colors ${
+                        hold === c.name
+                          ? "border-amber-300/60 bg-amber-300/15 text-white"
+                          : "border-white/10 text-white/50 hover:border-white/25 hover:text-white"
+                      }`}
+                    >
+                      {c.name}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setHold(null)}
+                    className="ml-auto rounded-lg border border-white/15 px-3 py-1 text-white/60 hover:text-white"
+                  >
+                    Done
+                  </button>
+                </div>
+                <p className="font-mono text-xs text-white/50">
+                  The <span className="text-amber-300">curve</span> is every landing as <i>{sweep.name}</i>{" "}
+                  {sweep.kind === "fn" ? "takes each option" : "sweeps its whole range"} with <i>{hold}</i> held
+                  where it is. Move <i>{hold}</i> to move the curve; move <i>{sweep.name}</i> to slide along it.
+                  {curve?.current
+                    ? ` Now: (${fmt(curve.current.x)}, ${fmt(curve.current.y)}).`
+                    : " Now: undefined."}
+                </p>
+              </div>
+            ) : (
             <div className="mt-5 flex items-center justify-between gap-4">
               <div className="font-mono text-sm text-white/60">
                 Strokes <span className="text-white">{fmt(strokes, 1)}</span>
@@ -777,6 +868,7 @@ function FunctionGolf() {
                 Swing
               </button>
             </div>
+            )}
             {lastShot && !holed && (
               <p className="mt-3 font-mono text-xs text-white/50">
                 {lastShot.status === "lost"
