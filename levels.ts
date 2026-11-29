@@ -1,5 +1,5 @@
 import {
-  v, num, add, sub, mul, div, pow, sin, cos, exp, neg, call,
+  num, add, sub, mul, div, pow, sin, cos, exp, neg, call,
   evaluate, evaluateDefs, varsOf, type Expr, type Env, type FnEnv, type FnName,
 } from "./expr";
 
@@ -56,10 +56,10 @@ export const LEVELS: Level[] = [
     name: "Tee Off",
     par: 2,
     free: [s("a", -8, 8), s("b", -8, 8)],
-    fixed: { k: [-3, -2, -1, 1, 2, 3] },
+    fixed: { k: [-3, -2, -1, 1, 2, 3], m: [-2, -1.5, -0.5, 0.5, 1.5, 2] },
     defs: [],
-    x: v("a"),
-    y: add("b", "k"),
+    x: add("a", "k"),
+    y: mul("m", "b"),
     radius: 0.9,
   },
   {
