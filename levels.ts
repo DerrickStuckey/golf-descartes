@@ -75,13 +75,15 @@ export const LEVELS: Level[] = [
     radius: 0.8,
   },
   {
-    name: "Crosswind",
+    name: "Downhill",
     par: 3,
-    free: [s("a", -4, 4), s("b", -8, 8)],
-    fixed: { k: [-2.5, -2, -1.5, 1.5, 2, 2.5], m: [-3, -2, -1, 1, 2, 3] },
+    // a only goes forward: a² would otherwise give a and -a the same x.
+    // b's range is shifted up because y falls as b rises (y = 7 at b = -?).
+    free: [s("a", 0, 4, 0.1, [0.3, 3.5]), s("b", -4, 16)],
+    fixed: { k: [-6, -5, -4, -3, -2, -1, 1, 2], m: [-3, -2, -1, 1, 2, 3] },
     defs: [],
-    x: add(pow("a", 2), mul("k", "b")),
-    y: sub("a", "m"),
+    x: add(pow("a", 2), "k"),
+    y: sub(7, add("b", "m")),
     radius: 0.8,
   },
   {
