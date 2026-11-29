@@ -42,12 +42,15 @@ export const call = (name: string, a: Arg): Expr => ({ kind: "call", name, arg: 
 
 export type Env = Record<string, number>;
 
+/** Named constants (e.g. π) usable as variables in any formula; never hidden. */
+export const CONSTANTS: Env = { "π": Math.PI };
+
 export function evaluate(e: Expr, env: Env, fns: FnEnv = {}): number {
   switch (e.kind) {
     case "num":
       return e.value;
     case "var":
-      return env[e.name] ?? NaN;
+      return env[e.name] ?? CONSTANTS[e.name] ?? NaN;
     case "neg":
       return -evaluate(e.arg, env, fns);
     case "fn":

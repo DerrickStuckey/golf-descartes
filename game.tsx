@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { precedence, type Expr } from "./expr";
+import { CONSTANTS, precedence, type Expr } from "./expr";
 import {
   LEVELS, PLANE, computeShot, generateHole,
   type Hole, type Level, type Settings, type Slider,
@@ -140,7 +140,12 @@ function Formula({ e, bare = false }: { e: Expr; bare?: boolean }) {
       break;
     }
     case "var":
-      body = <span className="italic text-sky-300">{e.name}</span>;
+      body =
+        e.name in CONSTANTS ? (
+          <span className="text-amber-300/90">{e.name}</span>
+        ) : (
+          <span className="italic text-sky-300">{e.name}</span>
+        );
       break;
     case "neg":
       body = <>−{child(e.arg, precedence(e.arg) < 3)}</>;

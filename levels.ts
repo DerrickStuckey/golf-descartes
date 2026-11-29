@@ -134,11 +134,13 @@ export const LEVELS: Level[] = [
   {
     name: "Around the Bend",
     par: 4,
-    free: [s("a", -3.1, 3.1, 0.05, [-2.7, 2.7]), s("b", 0, 8, 0.1, [2, 6])],
+    // a is the angle in units of π, so -1 to 1 is one full turn (a = ±1 point the same
+    // way, so pins keep away from that seam). b is the distance.
+    free: [s("a", -1, 1, 0.025, [-0.85, 0.85]), s("b", 0, 8, 0.1, [2, 6])],
     fixed: { h: [-3, -2, -1, 1, 2, 3], k: [-3, -2, -1, 1, 2, 3] },
     defs: [],
-    x: add(mul("b", cos("a")), "h"),
-    y: add(mul("b", sin("a")), "k"),
+    x: add(mul("b", cos(mul("a", "π"))), "h"),
+    y: add(mul("b", sin(mul("a", "π"))), "k"),
     radius: 0.7,
   },
   {
