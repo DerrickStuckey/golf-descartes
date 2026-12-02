@@ -1097,7 +1097,7 @@ function NumberBox({
   const [draft, setDraft] = useState<string | null>(null);
   const commit = (text: string) => {
     const n = Number(text);
-    if (text.trim() !== "" && text.trim() !== "-" && Number.isFinite(n)) onChange(Math.min(s.max, Math.max(s.min, n)));
+    if (text.trim() !== "" && text.trim() !== "-" && Number.isFinite(n)) onChange(nudge(s, n, 0));
   };
   return (
     <input
@@ -1883,7 +1883,7 @@ function FunctionGolf() {
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         {/* left: plane */}
-        <div className={`relative ${finished && ace && !replay ? "gd-shake" : ""}`}>
+        <div className={`relative self-start ${finished && ace && !replay ? "gd-shake" : ""}`}>
           <Plane
             level={level}
             hole={target}
@@ -1920,7 +1920,7 @@ function FunctionGolf() {
                       {scoreName(strokes, level.par)}
                     </p>
                     <p className="mt-1 font-mono text-sm text-white/60">
-                      {fmt(strokes, 1)} strokes · par {level.par}
+                      {fmt(strokes, 1)} {strokes === 1 ? "stroke" : "strokes"} · par {level.par}
                     </p>
                   </>
                 ) : (
@@ -2141,7 +2141,7 @@ function FunctionGolf() {
               {exploring
                 ? "←/→ nudge (Shift ×10) · 1/2 pick control · Esc done"
                 : finished
-                  ? `${levelIdx < LEVELS.length - 1 ? "N next hole" : ""}${mode === "practice" ? `${levelIdx < LEVELS.length - 1 ? " · " : ""}R new pin` : ""}${holed ? " · E explore" : ""}`
+                  ? [levelIdx < LEVELS.length - 1 && "N next hole", mode === "practice" && "R new pin", holed && "E explore"].filter(Boolean).join(" · ")
                   : "Space swing · ←/→ or [ ] nudge (Shift ×10) · 1/2 pick control · Z last swing"}
             </p>
             {lastShot && !holed && hc && (
