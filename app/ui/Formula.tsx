@@ -1,5 +1,6 @@
 "use client";
 
+import { createContext, useContext } from "react";
 import { CONSTANTS, precedence, type Expr } from "../expr";
 import { Below, GuessBox, GuessNote } from "./guess";
 
@@ -9,6 +10,38 @@ export function marked(e: Expr): { label: string; hidden: boolean } | null {
   if (e.mask) return { label: e.mask, hidden: true };
   if (e.reveal) return { label: e.reveal, hidden: false };
   return null;
+}
+
+/**
+ * For each label, the one marked node that carries its guess box (or revealed note): the
+ * first in reading order. A constant that appears several times (Slice's turn rate, in
+ * four places) then gets one box, not four. Without a provider every marked node has one.
+ */
+export const MarkOwners = createContext<Map<string, Expr> | null>(null);
+
+/** The first marked node per label across these formulas, in order (see MarkOwners). */
+export function firstMarks(exprs: readonly Expr[]): Map<string, Expr> {
+  const out = new Map<string, Expr>();
+  const walk = (e: Expr) => {
+    switch (e.kind) {
+      case "num": {
+        const m = marked(e);
+        if (m && !out.has(m.label)) out.set(m.label, e);
+        return;
+      }
+      case "var":
+        return;
+      case "neg":
+      case "fn":
+      case "call":
+        return walk(e.arg);
+      case "bin":
+        walk(e.left);
+        walk(e.right);
+    }
+  };
+  exprs.forEach(walk);
+  return out;
 }
 
 /** The guess box (while hidden) or the player's guess (once revealed) for a marked constant. */
@@ -36,6 +69,9 @@ export function hasMarked(e: Expr): boolean {
  * element (e.g. a whole power a^?) carries it instead.
  */
 export function Formula({ e, bare = false }: { e: Expr; bare?: boolean }) {
+  const owners = useContext(MarkOwners);
+  /** Whether this marked node carries its label's box (see MarkOwners). */
+  const owns = (node: Expr, label: string) => !owners || !owners.has(label) || owners.get(label) === node;
   const child = (c: Expr, paren: boolean, childBare = false) => {
     const inner = <Formula e={c} bare={childBare} />;
     return paren ? <>({inner})</> : inner;
@@ -56,7 +92,7 @@ export function Formula({ e, bare = false }: { e: Expr; bare?: boolean }) {
       ) : (
         <span className="rounded bg-amber-300/15 px-1 font-semibold text-amber-200">{e.value < 0 ? `(−${-e.value})` : e.value}</span>
       );
-      body = bare ? chip : <Below below={underMarked(m)}>{chip}</Below>;
+      body = bare || !owns(e, m.label) ? chip : <Below below={underMarked(m)}>{chip}</Below>;
       break;
     }
     case "var":
@@ -97,7 +133,7 @@ export function Formula({ e, bare = false }: { e: Expr; bare?: boolean }) {
             <sup className="text-[0.7em]">{child(e.right, false, !!m)}</sup>
           </>
         );
-        body = m ? <Below below={underMarked(m)}>{power}</Below> : power;
+        body = m && owns(e.right, m.label) ? <Below below={underMarked(m)}>{power}</Below> : power;
       } else {
         const sym = e.op === "*" ? "·" : e.op === "-" ? "−" : e.op;
         body = (

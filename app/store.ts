@@ -32,9 +32,42 @@ export function saveBest(b: Record<number, number>) {
   bestListeners.forEach((cb) => cb());
 }
 
+/* ---------------- Flight Range bests (keyed by template name) ---------------- */
+
+export const FLIGHT_BEST_KEY = "golf-descartes-flight-best-v1";
+const flightBestListeners = new Set<() => void>();
+export function subscribeFlightBest(cb: () => void) {
+  flightBestListeners.add(cb);
+  return () => flightBestListeners.delete(cb);
+}
+export function readFlightBestRaw(): string {
+  try {
+    return localStorage.getItem(FLIGHT_BEST_KEY) || "{}";
+  } catch {
+    return "{}";
+  }
+}
+export function parseFlightBest(raw: string): Record<string, number> {
+  try {
+    const v = JSON.parse(raw);
+    if (!v || typeof v !== "object") return {};
+    return Object.fromEntries(Object.entries(v).filter((e): e is [string, number] => typeof e[1] === "number"));
+  } catch {
+    return {};
+  }
+}
+export function saveFlightBest(b: Record<string, number>) {
+  try {
+    localStorage.setItem(FLIGHT_BEST_KEY, JSON.stringify(b));
+  } catch {
+    /* ignore */
+  }
+  flightBestListeners.forEach((cb) => cb());
+}
+
 /* ---------------- Daily course persistence and sharing ---------------- */
 
-export type Mode = "practice" | "daily";
+export type Mode = "practice" | "daily" | "flight";
 /** One finished (or in-progress, for daily) hole as the share grid needs it. */
 export type HoleRecord = { shots: Shot[]; target: Point; score: number | null; detective?: boolean };
 export type DailyHoleRecord = HoleRecord & { guesses: Record<string, string> };
@@ -103,7 +136,8 @@ export function patchDaily(date: string, i: number, patch: Partial<DailyHoleReco
 export const MODE_KEY = "golf-descartes-mode";
 export function readMode(): Mode {
   try {
-    return localStorage.getItem(MODE_KEY) === "daily" ? "daily" : "practice";
+    const m = localStorage.getItem(MODE_KEY);
+    return m === "daily" || m === "flight" ? m : "practice";
   } catch {
     return "practice";
   }

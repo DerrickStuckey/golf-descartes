@@ -173,7 +173,7 @@ export function lipOut() {
   tone(600, 0.12, "triangle", { to: 900, gain: 0.12, delay: 0.1 });
 }
 
-/** Out of bounds. */
+/** Out of bounds; also water hazards. */
 export function splash() {
   noise(0.4, { filter: "lowpass", f0: 2000, f1: 300, gain: 0.35 });
 }
@@ -214,4 +214,25 @@ export function fanfare(tier: FanfareTier) {
       tone(220, 0.35, "sawtooth", { to: 110, gain: 0.12, lowpass: 900 });
       break;
   }
+}
+
+/** Ball hits a tree or wall: a low knock plus a short woody burst. (Water reuses splash().) */
+export function thunk() {
+  tone(120, 0.14, "triangle", { to: 70, gain: 0.4 });
+  noise(0.05, { filter: "bandpass", f0: 900, gain: 0.3, q: 1.5 });
+}
+
+/** A boss hole begins: a low, rising two-note sting. */
+export function bossSting() {
+  tone(110, 0.5, "sawtooth", { to: 98, gain: 0.12, lowpass: 700, attack: 0.02 });
+  tone(146.83, 0.6, "sawtooth", { to: 155.56, gain: 0.1, lowpass: 900, delay: 0.25, attack: 0.02 });
+  noise(0.3, { filter: "lowpass", f0: 300, gain: 0.08 });
+}
+
+/** A star is earned; `n` (1..3) raises the pitch for each further star. */
+export function starPing(n = 1) {
+  const k = Math.min(3, Math.max(1, Math.round(n))) - 1;
+  const f = 1318.5 * Math.pow(2, (k * 4) / 12);
+  tone(f, 0.2, "triangle", { gain: 0.15 });
+  tone(f * 1.5, 0.3, "sine", { gain: 0.08, delay: 0.05 });
 }

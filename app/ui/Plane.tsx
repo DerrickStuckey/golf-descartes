@@ -2,8 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { CURVE_LIMIT, PLANE, type Curve, type Level } from "../levels";
-import { FLIGHT_MS, type Point, type Shot, type Flight, clamp01, easeOut, easeInOut } from "../types";
+import { FLIGHT_MS, type Point, type Flight, clamp01, easeOut, easeInOut, prefersReducedMotion } from "../types";
+import type { Contact, FlightShot } from "../engine/types";
+import type { Hazard } from "../engine/hazards";
 import { describeSettings } from "./format";
+import { HazardLayer, WaterPattern, hasWater } from "./HazardLayer";
+import { FlightLayer, pathUntil, pointOnPath, type PastPath } from "./FlightLayer";
 
 /** How far past the grid a ball is ever drawn; the margin around the grid is a bit wider. */
 export const EDGE = PLANE + 0.9;
@@ -128,10 +132,17 @@ export function Plane({
   curve,
   feedback,
   ghost,
+  hazards,
+  paths,
+  flightPath,
+  contact,
+  ghostPath,
+  mirrorAt,
 }: {
   level: Level;
   hole: Point;
-  shots: Shot[];
+  /** Classic Shot[] is assignable; flight shots may carry `contact` (their routes come via `paths`). */
+  shots: FlightShot[];
   flight: Flight | null;
   onFlightDone: () => void;
   /** Fires once when the arc touches down (before any settle animation). */
@@ -142,6 +153,27 @@ export function Plane({
   feedback?: Feedback | null;
   /** Where the player's guessed constants say the current settings would land. */
   ghost?: Point | null;
+  /*
+   * Flight-hole extras. All optional: when absent the plane renders exactly as for classic holes.
+   */
+  /** Trees, walls and water. */
+  hazards?: Hazard[];
+  /**
+   * Each shot's full sampled route (samplePath output), aligned with `shots`; a missing
+   * entry draws no route. Routes are cut at the shot's own `contact.t`.
+   */
+  paths?: (Point[] | null | undefined)[];
+  /**
+   * The full sampled route of the ball now in flight (the latest shot). When given, the
+   * ball follows it (cut at `contact.t`) instead of the classic lerp arc.
+   */
+  flightPath?: Point[] | null;
+  /** The latest shot's contact: a burst and "(x, y) · t" label, shown once the ball gets there. */
+  contact?: Contact | null;
+  /** The theory route (ghostPathOf), dashed; hidden during a flight like the ghost ball. */
+  ghostPath?: Point[] | null;
+  /** The mirror flag (mirrorFlagAt). */
+  mirrorAt?: Point | null;
 }) {
   // Progress is stored with the flight it belongs to, so an interrupted flight's
   // progress (which can exceed 1 in the settle phase) never leaks into the next one.
@@ -244,6 +276,15 @@ export function Plane({
       if (u >= 1) p = { x: L.x, y: L.y };
       bx = p.x;
       by = p.y;
+    } else if ((flight.status as string) === "water") {
+      // Splash: the ball sinks while rings spread.
+      r = BALL_R * (1 - easeOut(clamp01(u / 0.7)));
+      dust = (
+        <g fill="none" stroke="#67e8f9" strokeWidth={0.06}>
+          <circle cx={L.x} cy={-L.y} r={0.3 + u * 1.1} opacity={0.7 * (1 - u)} />
+          <circle cx={L.x} cy={-L.y} r={0.2 + u * 0.6} opacity={0.5 * (1 - u)} />
+        </g>
+      );
     } else {
       // A small hop and a puff of dust at the landing.
       lift = Math.sin(Math.PI * u) * 0.35;
@@ -263,6 +304,22 @@ export function Plane({
         )}
       </g>
     );
+  } else if (flight && flightPath) {
+    // Traced flight: the ball rides its own route (stopping at a contact), with a small lift.
+    const t = Math.min(1, progress);
+    const reduced = prefersReducedMotion();
+    const route = contact ? pathUntil(flightPath, contact.t) : flightPath;
+    const p = pointOnPath(route, reduced ? 1 : easeOut(t));
+    const height = reduced ? 0 : Math.sin(Math.PI * t);
+    if (p) {
+      const g = placeOnPlane(p);
+      ball = (
+        <g opacity={flight.lost ? 1 - t : 1}>
+          <ellipse cx={g.x} cy={-g.y} rx={0.3 + height * 0.15} ry={0.18 + height * 0.08} fill="rgba(0,0,0,0.45)" />
+          <circle cx={g.x} cy={-g.y - height * 1.2} r={0.28 + height * 0.18} fill="#fff" stroke="rgba(0,0,0,0.3)" strokeWidth={0.04} />
+        </g>
+      );
+    }
   } else if (flight) {
     const t = Math.min(1, progress);
     const ease = 1 - Math.pow(1 - t, 2);
@@ -290,6 +347,28 @@ export function Plane({
 
   const settled = flight ? shots.slice(0, -1) : shots;
   const last = settled[settled.length - 1];
+
+  // Traced routes, hazards' contacts, the theory route and the mirror flag (flight holes only).
+  let flightLayer: React.ReactNode = null;
+  if (paths || flightPath || contact || ghostPath || mirrorAt) {
+    const past: PastPath[] = [];
+    settled.forEach((s, i) => {
+      const path = paths?.[i];
+      if (path) past.push({ path: s.contact ? pathUntil(path, s.contact.t) : path, latest: !flight && s === last });
+    });
+    const arrived = !flight || progress >= 1;
+    flightLayer = (
+      <FlightLayer
+        past={past}
+        live={flight && flightPath ? { path: contact ? pathUntil(flightPath, contact.t) : flightPath, progress } : null}
+        reduced={!!flight && prefersReducedMotion()}
+        contact={arrived ? contact : null}
+        pastContacts={settled.flatMap((s) => (s.contact && s.contact !== contact ? [s.contact] : []))}
+        ghostPath={flight ? null : ghostPath}
+        mirrorAt={mirrorAt}
+      />
+    );
+  }
 
   const TIP_FONT = 0.46;
   const TIP_H = 0.75;
@@ -328,6 +407,7 @@ export function Plane({
           <stop offset="0%" stopColor="#2f7a4d" stopOpacity={0.9} />
           <stop offset="100%" stopColor="#1f5a37" stopOpacity={0.6} />
         </radialGradient>
+        {hasWater(hazards) && <WaterPattern />}
       </defs>
       {/* the grid itself; the darker band around it is off the grid */}
       <rect x={-PLANE} y={-PLANE} width={2 * PLANE} height={2 * PLANE} fill="rgba(255,255,255,0.025)" stroke="rgba(255,255,255,0.2)" strokeWidth={0.05} />
@@ -337,6 +417,7 @@ export function Plane({
 
       {/* green + hole */}
       <circle cx={hole.x} cy={-hole.y} r={level.radius * 2.6} fill="url(#green)" />
+      {hazards && hazards.length > 0 && <HazardLayer hazards={hazards} />}
       <circle cx={hole.x} cy={-hole.y} r={level.radius} fill="#07130c" stroke="#a7f3d0" strokeWidth={0.06} />
       <g transform={flagTilt ? `rotate(${flagTilt} ${hole.x} ${-hole.y})` : undefined}>
         <line x1={hole.x} y1={-hole.y} x2={hole.x} y2={-hole.y - 3} stroke="#e5e7eb" strokeWidth={0.07} />
@@ -345,6 +426,8 @@ export function Plane({
 
       {/* tee */}
       <rect x={-0.25} y={-0.25} width={0.5} height={0.5} fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth={0.05} transform="rotate(45)" />
+
+      {flightLayer}
 
       {/* previous shots */}
       {settled.map((s, i) => {
@@ -361,7 +444,7 @@ export function Plane({
             onClick={() => setShowTips((v) => !v)}
           >
             <circle cx={p.x} cy={-p.y} r={0.65} fill="transparent" />
-            <circle cx={p.x} cy={-p.y} r={s.status === "in" ? 0.16 : isLast ? 0.28 : 0.2} fill={s.status === "in" ? "#fff" : s.status === "ob" ? "#fb7185" : "#e5e7eb"} />
+            <circle cx={p.x} cy={-p.y} r={s.status === "in" ? 0.16 : isLast ? 0.28 : 0.2} fill={s.status === "in" ? "#fff" : s.status === "ob" ? "#fb7185" : s.status === "water" ? "#67e8f9" : s.status === "blocked" ? "#fde68a" : "#e5e7eb"} />
             {p.far && <FarMarker at={p} toward={s.landing} color="#fb7185" />}
             {!showTips && (
               // Keep the label on the inward side when the ball is near or past an edge.
@@ -372,7 +455,7 @@ export function Plane({
                 fontSize={0.5}
                 fill="rgba(255,255,255,0.7)"
               >
-                {s.status === "ob" ? `${i + 1} OB` : i + 1}
+                {s.status === "ob" ? `${i + 1} OB` : s.status === "water" ? `${i + 1} +1` : i + 1}
               </text>
             )}
           </g>

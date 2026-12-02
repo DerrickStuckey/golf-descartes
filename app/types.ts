@@ -1,4 +1,5 @@
 import { type Level, type Settings } from "./levels";
+import type { ShotStatus } from "./engine/types";
 
 export const MAX_SHOTS = 10;
 export const FLIGHT_MS = 900;
@@ -22,7 +23,7 @@ export function initSettings(level: Level): Settings {
  * `settle`: ms of purely visual landing juice after the arc (hop, lip-out or cup drop);
  * 0 under reduced motion. `lip`: a near miss that curls around the rim.
  */
-export type Flight = { from: Point; to: Point; lost: boolean; status: Shot["status"]; lip: boolean; settle: number };
+export type Flight = { from: Point; to: Point; lost: boolean; status: ShotStatus; lip: boolean; settle: number };
 
 export function prefersReducedMotion() {
   try {
@@ -32,9 +33,10 @@ export function prefersReducedMotion() {
   }
 }
 
-export function settleMs(status: Shot["status"], lip: boolean) {
+export function settleMs(status: ShotStatus, lip: boolean) {
   if (prefersReducedMotion() || status === "lost") return 0;
   if (status === "in") return 520;
+  if (status === "water") return 480;
   return lip ? 400 : 220;
 }
 

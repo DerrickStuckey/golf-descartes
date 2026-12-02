@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { LEVELS } from "../levels";
-import { type HoleRecord, localDate } from "../store";
-import { type Point, type Shot, PICKED_UP } from "../types";
+import { LEVELS, type Level } from "../levels";
+import type { FlightShot } from "../engine/types";
+import { localDate } from "../store";
+import { type Point, PICKED_UP } from "../types";
 import { relPar } from "./format";
 
 export function scoreEmoji(score: number, par: number) {
@@ -12,23 +13,30 @@ export function scoreEmoji(score: number, par: number) {
   return score === 1 || d <= -2 ? "🦅" : d === -1 ? "🐦" : d === 0 ? "⛳" : d === 1 ? "🟨" : "🟥";
 }
 
-export function shotDot(s: Shot, target: Point) {
+export function shotDot(s: FlightShot, target: Point) {
   if (s.status === "in") return "⛳";
+  if (s.status === "blocked") return "🌳";
+  if (s.status === "water") return "💧";
   if (s.status === "lost" || s.status === "ob") return "⚫";
   const d = Math.hypot(s.landing.x - target.x, s.landing.y - target.y);
   return d < 1 ? "🟢" : d < 3 ? "🟡" : d < 6 ? "🟠" : "🔴";
 }
 
 /** Spoiler-free result: scores and how close each swing came, never constants or coordinates. */
-export function shareText(label: string, card: (number | null)[], history: (HoleRecord | null)[]) {
+export function shareText(
+  label: string,
+  card: (number | null)[],
+  history: ({ shots: FlightShot[]; target: Point; detective?: boolean } | null)[],
+  levels: Level[] = LEVELS,
+) {
   const total = card.reduce<number>((a, v) => a + (v ?? 0), 0);
-  const par = card.reduce<number>((a, v, i) => a + (v === null ? 0 : LEVELS[i].par), 0);
+  const par = card.reduce<number>((a, v, i) => a + (v === null ? 0 : levels[i].par), 0);
   const lines = [`Golf DesCartes ${label} ${relPar(total - par)} (${total}/${par})`];
   card.forEach((sc, i) => {
     if (sc === null) return;
     const h = history[i];
     const dots = h ? h.shots.map((s) => shotDot(s, h.target)).join("") : "";
-    lines.push(`${i + 1} ${scoreEmoji(sc, LEVELS[i].par)} ${dots}${h?.detective ? " 🔍" : ""}`.trimEnd());
+    lines.push(`${i + 1} ${scoreEmoji(sc, levels[i].par)} ${dots}${h?.detective ? " 🔍" : ""}`.trimEnd());
   });
   return lines.join("\n");
 }

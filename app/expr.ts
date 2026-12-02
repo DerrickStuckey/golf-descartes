@@ -133,3 +133,6 @@ export function varsOf(e: Expr, out: Set<string> = new Set()): Set<string> {
 function wrap(e: Expr, paren: boolean): string {
   return paren ? `(${toText(e)})` : toText(e);
 }
+
+/** Compiled (closure-tree) evaluation; mirrors evaluate() exactly. */
+export { compile, compileFormulas, equal } from "./engine/compile";

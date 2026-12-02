@@ -1,7 +1,8 @@
 "use client";
 
 import { type Level, type Settings } from "../levels";
-import { type Point, type Shot } from "../types";
+import { type Point } from "../types";
+import type { FlightShot } from "../engine/types";
 import { fmt } from "./format";
 
 /** A near miss within this many hole radii plays the rim (lip-out) sound. */
@@ -11,7 +12,7 @@ export const GREEN_FACTOR = 2.6;
 
 /* ---------------- Hot/cold landing feedback ---------------- */
 
-export type HotColdTier = "in" | "lost" | "ob" | "lip" | "close" | "warmer" | "colder" | "far";
+export type HotColdTier = "in" | "lost" | "ob" | "lip" | "close" | "warmer" | "colder" | "far" | "blocked" | "water";
 
 export const HOT = "#34d399";
 export const WARM = "#fbbf24";
@@ -27,20 +28,24 @@ export const TIER_STYLE: Record<HotColdTier, { color: string; text: string }> = 
   warmer: { color: WARM, text: "Warmer" },
   colder: { color: COOL, text: "Colder" },
   far: { color: COLD, text: "Off the green" },
+  // Flight holes: neutral, since a contact is a clue rather than a miss.
+  blocked: { color: "#a1a1aa", text: "Stopped by a tree" },
+  water: { color: "#67e8f9", text: "Splash! +1" },
 };
 
 /** Ignore distance changes smaller than this when calling a swing warmer or colder. */
 export const DELTA_EPS = 0.05;
 
-export function distToPin(s: Shot, target: Point): number | null {
-  return s.status === "lost" ? null : Math.hypot(s.landing.x - target.x, s.landing.y - target.y);
+/** A blocked shot never landed, so it has no distance to the pin (its rest is a contact point). */
+export function distToPin(s: FlightShot, target: Point): number | null {
+  return s.status === "lost" || s.status === "blocked" ? null : Math.hypot(s.landing.x - target.x, s.landing.y - target.y);
 }
 
 /**
  * How the latest swing did, in distance to the pin only (never a direction in control
  * space). `prevDist` is from the most recent earlier swing that actually landed.
  */
-export function hotCold(shots: Shot[], target: Point, radius: number) {
+export function hotCold(shots: FlightShot[], target: Point, radius: number) {
   const last = shots[shots.length - 1];
   if (!last) return null;
   const dist = distToPin(last, target);
@@ -48,15 +53,19 @@ export function hotCold(shots: Shot[], target: Point, radius: number) {
   for (let i = shots.length - 2; i >= 0 && prevDist === null; i--) prevDist = distToPin(shots[i], target);
   let tier: HotColdTier;
   if (last.status === "in") tier = "in";
+  else if (last.status === "blocked") tier = "blocked";
   else if (last.status === "lost" || dist === null) tier = "lost";
   else if (last.status === "ob") tier = "ob";
+  else if (last.status === "water") tier = "water";
   else if (dist < LIP_FACTOR * radius) tier = "lip";
   else if (dist < GREEN_FACTOR * radius) tier = "close";
   else if (prevDist !== null && dist < prevDist - DELTA_EPS) tier = "warmer";
   else if (prevDist !== null && dist > prevDist + DELTA_EPS) tier = "colder";
   else tier = "far";
   const delta = dist !== null && prevDist !== null ? dist - prevDist : null;
-  return { last, dist, prevDist, delta, tier, ...TIER_STYLE[tier] };
+  const style = TIER_STYLE[tier];
+  const text = tier === "blocked" && last.contact?.kind === "wall" ? "Stopped by a wall" : style.text;
+  return { last, dist, prevDist, delta, tier, color: style.color, text };
 }
 
 /** A signed number to `digits` decimals, always with an explicit sign (e.g. +3.0, −1.5). */
@@ -81,7 +90,7 @@ export function controlChanges(level: Level, a: Settings, b: Settings) {
 }
 
 /** The dimmer second line of a Swings entry: what changed since the previous swing, and how the landing moved. */
-export function SwingDelta({ level, prev, cur }: { level: Level; prev: Shot; cur: Shot }) {
+export function SwingDelta({ level, prev, cur }: { level: Level; prev: FlightShot; cur: FlightShot }) {
   const changes = controlChanges(level, prev.settings, cur.settings);
   const both = prev.status !== "lost" && cur.status !== "lost";
   const dx = cur.landing.x - prev.landing.x;

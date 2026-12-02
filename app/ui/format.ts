@@ -1,5 +1,8 @@
 import { type Level, type Settings } from "../levels";
 
+/** Decimals for contact clues ((x, y) and t): enough to solve for a route-only constant. */
+export const CONTACT_DIGITS = 3;
+
 export function fmt(n: number, digits = 2) {
   if (!Number.isFinite(n)) return "undefined";
   return (Math.round(n * 10 ** digits) / 10 ** digits).toFixed(digits).replace(/\.?0+$/, "") || "0";

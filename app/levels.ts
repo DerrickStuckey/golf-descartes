@@ -2,6 +2,7 @@ import {
   num, add, sub, mul, div, pow, sin, cos, neg, call,
   evaluate, evaluateDefs, varsOf, type Expr, type Env, type FnEnv, type FnName,
 } from "./expr";
+import type { HazardRule, PinRule } from "./engine/generate";
 
 export type Slider = {
   kind: "slider";
@@ -43,6 +44,20 @@ export type Level = {
   accept?: (env: Env, x: number, y: number) => boolean;
   /** Hide exactly these constants, labelled ?₁, ?₂, … in this order (default: one per equation). */
   hide?: string[];
+  /** Flight hole: x and y are a curve in t ∈ [0, 1] (injected as env.t) and the ball lands at t = 1. */
+  flight?: true;
+  /** Flight holes: hazards placed around the solution's path (see engine/generate placeHazards). */
+  hazards?: HazardRule[];
+  /** Flight holes: a moving pin (boss holes). */
+  pin?: PinRule;
+  /** Tour: maps a local constant to a Bag key, so the run's Bag value is pinned instead of rolled. */
+  bag?: Record<string, string>;
+  /** The out-of-range twin of a setting that would land in the same place (drawn as a mirror flag). */
+  mirror?: (s: Settings, fixed: Env) => Settings | null;
+  tier?: 1 | 2 | 3;
+  course?: string;
+  /** One-line lesson shown on the hole's card. */
+  lesson?: string;
 };
 
 const s = (
