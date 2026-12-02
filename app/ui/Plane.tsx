@@ -138,6 +138,7 @@ export function Plane({
   contact,
   ghostPath,
   mirrorAt,
+  nextPin,
 }: {
   level: Level;
   hole: Point;
@@ -174,6 +175,8 @@ export function Plane({
   ghostPath?: Point[] | null;
   /** The mirror flag (mirrorFlagAt). */
   mirrorAt?: Point | null;
+  /** Moving-pin holes: where the pin goes after the next stroke (a faint dashed flag). */
+  nextPin?: Point | null;
 }) {
   // Progress is stored with the flight it belongs to, so an interrupted flight's
   // progress (which can exceed 1 in the settle phase) never leaks into the next one.
@@ -423,6 +426,16 @@ export function Plane({
         <line x1={hole.x} y1={-hole.y} x2={hole.x} y2={-hole.y - 3} stroke="#e5e7eb" strokeWidth={0.07} />
         <path d={`M ${hole.x} ${-hole.y - 3} l 1.3 0.45 l -1.3 0.45 z`} fill="#f43f5e" />
       </g>
+      {nextPin && (
+        <g pointerEvents="none" opacity={0.35} aria-hidden="true">
+          <circle cx={nextPin.x} cy={-nextPin.y} r={level.radius} fill="none" stroke="#a7f3d0" strokeWidth={0.05} strokeDasharray="0.2 0.12" />
+          <line x1={nextPin.x} y1={-nextPin.y} x2={nextPin.x} y2={-nextPin.y - 2.2} stroke="#e5e7eb" strokeWidth={0.05} strokeDasharray="0.15 0.08" />
+          <path d={`M ${nextPin.x} ${-nextPin.y - 2.2} l 1 0.35 l -1 0.35 z`} fill="#f43f5e" />
+          <text x={nextPin.x + 0.2} y={-nextPin.y - 0.6} fontSize={0.42} fontFamily="ui-monospace, monospace" fill="#e5e7eb">
+            next
+          </text>
+        </g>
+      )}
 
       {/* tee */}
       <rect x={-0.25} y={-0.25} width={0.5} height={0.5} fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth={0.05} transform="rotate(45)" />

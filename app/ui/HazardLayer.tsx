@@ -53,27 +53,23 @@ export function HazardLayer({ hazards }: { hazards: Hazard[] }) {
           );
         }
         if (h.kind === "tree") {
-          // A leafy canopy seen from above: olive lobes (a different hue from the emerald
-          // green and the dark cup), a bright rim on the exact collision circle, no centre
-          // dot or rings, so it never reads as a hole or a target.
+          // The exact collision circle (dark olive, a bright lime rim and a dark outline so it
+          // stands off the green), with a small fir drawn inside so it reads as a tree at any
+          // size, never as a ball, a hole or a second green.
           const cx = h.c.x;
           const cy = -h.c.y;
-          const lobes = Array.from({ length: 7 }, (_, k) => (k * 2 * Math.PI) / 7 + 0.4);
+          const r = h.r;
+          const tri = (top: number, base: number, half: number) =>
+            `${cx},${cy + top * r} ${cx - half * r},${cy + base * r} ${cx + half * r},${cy + base * r}`;
           return (
             <g key={`s${i}`}>
-              <circle cx={cx + 0.14} cy={cy + 0.14} r={h.r} fill="rgba(0,0,0,0.45)" />
-              <circle cx={cx} cy={cy} r={h.r} fill="#3f6212" stroke="#bef264" strokeOpacity={0.8} strokeWidth={0.07} />
-              {lobes.map((a, k) => (
-                <circle
-                  key={k}
-                  cx={cx + Math.cos(a) * h.r * 0.52}
-                  cy={cy + Math.sin(a) * h.r * 0.52}
-                  r={h.r * 0.4}
-                  fill={k % 2 ? "#4d7c0f" : "#65a30d"}
-                  fillOpacity={0.9}
-                />
-              ))}
-              <circle cx={cx - h.r * 0.22} cy={cy - h.r * 0.22} r={h.r * 0.34} fill="#84cc16" fillOpacity={0.55} />
+              <circle cx={cx + 0.14} cy={cy + 0.14} r={r} fill="rgba(0,0,0,0.45)" />
+              <circle cx={cx} cy={cy} r={r + 0.05} fill="none" stroke="#0f1a05" strokeWidth={0.1} />
+              <circle cx={cx} cy={cy} r={r} fill="#365314" stroke="#bef264" strokeOpacity={0.85} strokeWidth={0.07} />
+              <rect x={cx - 0.09 * r} y={cy + 0.42 * r} width={0.18 * r} height={0.3 * r} fill="#78350f" />
+              <polygon points={tri(-0.1, 0.48, 0.5)} fill="#84cc16" />
+              <polygon points={tri(-0.42, 0.14, 0.4)} fill="#a3e635" />
+              <polygon points={tri(-0.72, -0.2, 0.28)} fill="#bef264" />
             </g>
           );
         }

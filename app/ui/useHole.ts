@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { evaluate, evaluateDefs, type Expr } from "../expr";
-import { PLANE, computeShot, exploreCurve, nudge, type Hole, type Settings } from "../levels";
+import { PLANE, computeShot, exploreCurve, nudge, substitute, type Hole, type Settings } from "../levels";
 import * as sfx from "../sfx";
 import { MAX_SHOTS, type Flight, initSettings, PICKED_UP, prefersReducedMotion, settleMs } from "../types";
 import type { Contact, FlightShot, Point } from "../engine/types";
@@ -10,6 +10,7 @@ import type { Hazard } from "../engine/hazards";
 import { resolveFlight } from "../engine/hazards";
 import { compiledOf, samplePath, TEE } from "../engine/flight";
 import { landingHole, type FlightHole } from "../engine/generate";
+import { pinFor, pinRuleText } from "../engine/pins";
 import { ghostPathOf, mirrorFlagAt, pathUntil } from "./FlightLayer";
 import { placeOnPlane, type Feedback } from "./Plane";
 import { LIP_FACTOR, hotCold } from "./feedback";
@@ -66,6 +67,29 @@ export type UseHoleOpts = {
    */
   initialActiveControl?: number;
   onActiveControl?: (idx: number) => void;
+  /**
+   * Controlled guesses (the Grand Tour keeps them in its run state, with the Notebook's
+   * bag guesses merged in). `locked` labels show their guess pencilled in, not as a box;
+   * `colors` tints a label's chip. Absent: the hole keeps its own guesses.
+   */
+  guessState?: {
+    guesses: Record<string, string>;
+    setGuess: (label: string, v: string) => void;
+    locked?: Record<string, boolean>;
+    colors?: Record<string, string>;
+  };
+  /**
+   * Labels that stay masked even once the hole is over (the Tour's Bag constants, which
+   * are revealed only at the end of the run): never in `truth`, `calls` or the shown formula.
+   */
+  veiled?: readonly string[];
+  /** The player picked the hole up (the Tour): the hole is over without sinking. */
+  pickedUp?: boolean;
+  /**
+   * No explore mode after sinking (the Tour: sweeping landings after the hole would give
+   * away Bag constants that later holes still hide).
+   */
+  noExplore?: boolean;
 };
 
 /** A mirror flag closer than this to the shot's own landing adds nothing and is not drawn. */
@@ -86,10 +110,13 @@ function classicShot(hole: Hole, settings: Settings): FlightShot {
   return { settings: copySettings(settings), landing: { x, y }, status };
 }
 
-/** Flight swing: sample the route from the tee, then resolve it against the hazards. */
-function flightShot(hole: FlightHole, settings: Settings): FlightShot {
+/**
+ * Flight swing: sample the route from the tee, then resolve it against the hazards and
+ * `target` (the hole's target, or this stroke's pin on a moving-pin hole).
+ */
+function flightShot(hole: FlightHole, settings: Settings, target: Point = hole.target): FlightShot {
   const path = samplePath(hole, settings, {}, { flight: true });
-  const r = resolveFlight(path, hole.hazards, hole.target, hole.level.radius);
+  const r = resolveFlight(path, hole.hazards, target, hole.level.radius);
   const shot: FlightShot = { settings: copySettings(settings), landing: { x: r.rest.x, y: r.rest.y }, status: r.status, path };
   if (r.contact) {
     // The engine finds the contact on the chord between two samples; report the point on
@@ -109,35 +136,55 @@ export const strokesOf = (shots: FlightShot[]) => shots.reduce((a, s) => a + 1 +
 
 export function useHole(hole: Hole, opts: UseHoleOpts = {}) {
   const { initial, onSwing, onFinish, onFlightDone: onRest, persistGuesses, onNext, onNewPin, stateRef, initialActiveControl, onActiveControl } = opts;
+  const { guessState, veiled, pickedUp = false, noExplore = false } = opts;
   const level = hole.level;
-  const target = hole.target;
   const flightHole = isFlightHole(hole) ? hole : null;
+  /** Moving pin (boss holes): stroke k aims at pins[k]. */
+  const pins = flightHole?.pins?.length ? flightHole.pins : undefined;
   const hazards: Hazard[] | undefined = flightHole?.hazards;
 
   const [settings, setSettings] = useState<Settings>(() =>
     initial?.settings ? copySettings(initial.settings) : initSettings(level),
   );
   const [shots, setShots] = useState<FlightShot[]>(() => initial?.shots ?? []);
-  const [guesses, setGuesses] = useState<Record<string, string>>(() => initial?.guesses ?? {});
+  const [ownGuesses, setGuesses] = useState<Record<string, string>>(() => initial?.guesses ?? {});
+  const guesses = guessState?.guesses ?? ownGuesses;
+  const setGuessExt = guessState?.setGuess;
+  const guessLocked = guessState?.locked;
+  const guessColors = guessState?.colors;
+  const veiledKey = veiled?.join("|") ?? "";
+  const isVeiled = useCallback((label: string) => !!veiledKey && veiledKey.split("|").includes(label), [veiledKey]);
   const [replay] = useState(() => !!initial?.replay);
   const [flight, setFlight] = useState<Flight | null>(null);
   /** Explore mode (unlocked by sinking the ball): which control is held fixed. */
   const [hold, setHold] = useState<string | null>(null);
 
-  const holeOver = (shots.some((s) => s.status === "in") || shots.length >= MAX_SHOTS) && !flight;
+  // The pin in play: the one the ball in the air was aimed at, the one it sank in, or the
+  // one the next stroke aims at. Fixed-pin holes always use hole.target.
+  const holedAt = shots.findIndex((s) => s.status === "in");
+  const pinIndex = !pins ? 0 : holedAt >= 0 ? holedAt : flight ? shots.length - 1 : Math.min(shots.length, pins.length - 1);
+  const target = pins ? pinFor(pins, pinIndex) : hole.target;
+  /** Where the pin goes after the next stroke (a faint flag), while the hole is in play. */
+  const nextPin = pins && !flight && holedAt < 0 && shots.length < MAX_SHOTS - 1 ? (pins[pinIndex + 1] ?? null) : null;
+  const pinRule = pins ? pinRuleText(level) : null;
+
+  const holeOver = (shots.some((s) => s.status === "in") || shots.length >= MAX_SHOTS || pickedUp) && !flight;
   const guessCtx = useMemo(
     () => ({
       guesses,
-      setGuess: (label: string, v: string) => setGuesses((g) => ({ ...g, [label]: v })),
+      setGuess: setGuessExt ?? ((label: string, v: string) => setGuesses((g) => ({ ...g, [label]: v }))),
       // Only ever filled once the hole is over, so nothing can leak the hidden values early.
-      truth: holeOver ? Object.fromEntries(hole.hidden.map((h) => [h.label, h.value])) : {},
+      // Veiled labels (the Tour's Bag) are never filled here.
+      truth: holeOver ? Object.fromEntries(hole.hidden.filter((h) => !isVeiled(h.label)).map((h) => [h.label, h.value])) : {},
+      ...(guessLocked ? { locked: guessLocked } : {}),
+      ...(guessColors ? { colors: guessColors } : {}),
     }),
-    [guesses, holeOver, hole],
+    [guesses, holeOver, hole, setGuessExt, isVeiled, guessLocked, guessColors],
   );
 
   const strokes = strokesOf(shots);
   const holed = shots.some((s) => s.status === "in");
-  const outOfShots = !holed && shots.length >= MAX_SHOTS;
+  const outOfShots = !holed && (shots.length >= MAX_SHOTS || pickedUp);
   const finished = (holed || outOfShots) && !flight;
   const busy = !!flight || holed || outOfShots;
   const exploring = holed && !flight && hold !== null;
@@ -150,8 +197,16 @@ export function useHole(hole: Hole, opts: UseHoleOpts = {}) {
     () => (exploring && sweep ? exploreCurve(exploreHole, settings, sweep) : null),
     [exploring, sweep, exploreHole, settings],
   );
-  // Hidden constants stay masked until the hole is over.
-  const shown = finished ? hole : hole.masked;
+  // Hidden constants stay masked until the hole is over; veiled ones stay masked after it too.
+  const veiledShown = useMemo(() => {
+    if (!veiledKey) return null;
+    const mask: Record<string, string> = {};
+    const reveal: Record<string, string> = {};
+    for (const h of hole.hidden) (isVeiled(h.label) ? mask : reveal)[h.name] = h.label;
+    const sub = (e: Expr) => substitute(e, hole.fixed, { mask, reveal });
+    return { defs: level.defs.map((d) => ({ name: d.name, expr: sub(d.expr) })), x: sub(level.x), y: sub(level.y) };
+  }, [veiledKey, isVeiled, hole, level]);
+  const shown = finished ? (veiledShown ?? hole) : hole.masked;
 
   /* ----- Theory ghost: the current settings, evaluated with the player's guesses ----- */
   const classicGhost = useMemo(() => {
@@ -188,7 +243,7 @@ export function useHole(hole: Hole, opts: UseHoleOpts = {}) {
 
   /** Per hidden constant: the parsed guess and how it compares (only computed once revealed). */
   const calls = finished
-    ? hole.hidden.map((h) => {
+    ? hole.hidden.filter((h) => !isVeiled(h.label)).map((h) => {
         const g = parseGuess(guesses[h.label]);
         return { ...h, raw: guesses[h.label]?.trim() ?? "", verdict: g === null ? null : guessVerdict(g, h.value) };
       })
@@ -244,7 +299,7 @@ export function useHole(hole: Hole, opts: UseHoleOpts = {}) {
     if (busy) return;
     sfx.unlock();
     sfx.thwack();
-    const shot = flightHole ? flightShot(flightHole, settings) : classicShot(hole, settings);
+    const shot = flightHole ? flightShot(flightHole, settings, target) : classicShot(hole, settings);
     const { status } = shot;
     const { x, y } = shot.landing;
     const allShots = [...shots, shot];
@@ -340,9 +395,9 @@ export function useHole(hole: Hole, opts: UseHoleOpts = {}) {
   const restore = (s: Settings) => setSettings(copySettings(s));
 
   // The window listener is attached once and reads everything through this ref.
-  const live = useRef({ swing, stepControl, restoreLast, busy, locked, finished, holed, exploring, activeControl, level, onNext, onNewPin });
+  const live = useRef({ swing, stepControl, restoreLast, busy, locked, finished, holed, exploring, activeControl, level, onNext, onNewPin, noExplore });
   useEffect(() => {
-    live.current = { swing, stepControl, restoreLast, busy, locked, finished, holed, exploring, activeControl, level, onNext, onNewPin };
+    live.current = { swing, stepControl, restoreLast, busy, locked, finished, holed, exploring, activeControl, level, onNext, onNewPin, noExplore };
   });
 
   useEffect(() => {
@@ -397,7 +452,7 @@ export function useHole(hole: Hole, opts: UseHoleOpts = {}) {
           if (L.finished) L.onNewPin?.();
           return;
         case "e":
-          if (L.finished && L.holed && !L.exploring) setHold(L.level.free[0].name);
+          if (L.finished && L.holed && !L.exploring && !L.noExplore) setHold(L.level.free[0].name);
           return;
         case "Escape":
           if (L.exploring) setHold(null);
@@ -410,7 +465,13 @@ export function useHole(hole: Hole, opts: UseHoleOpts = {}) {
 
   const lastShot = flight ? null : (shots[shots.length - 1] ?? null);
   const listShots = flight ? shots.slice(0, -1) : shots;
-  const hc = useMemo(() => (flight ? null : hotCold(shots, target, level.radius)), [flight, shots, target, level.radius]);
+  // A moving pin compares each swing only with its own pin (warmer / colder would compare
+  // distances to different pins).
+  const hc = useMemo(() => {
+    if (flight) return null;
+    if (!pins) return hotCold(shots, target, level.radius);
+    return shots.length ? hotCold(shots.slice(-1), pinFor(pins, shots.length - 1), level.radius) : null;
+  }, [flight, shots, target, pins, level.radius]);
   const feedback: Feedback | null =
     hc && hc.tier !== "in"
       ? {
@@ -448,6 +509,7 @@ export function useHole(hole: Hole, opts: UseHoleOpts = {}) {
     swing, onFlightDone, onLand, activeControl, setActiveControl, stepControl, restoreLast, restore,
     lastShot, listShots, hc, feedback,
     paths, flightPath, contact, mirrorAt,
+    pins, pinIndex, nextPin, pinRule,
   };
 }
 

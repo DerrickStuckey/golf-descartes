@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from "react";
 import { CONSTANTS, precedence, type Expr } from "../expr";
-import { Below, GuessBox, GuessNote } from "./guess";
+import { Below, GuessBox, GuessContext, GuessNote } from "./guess";
 
 /** A hidden (or just revealed) constant, as a number node with `mask` or `reveal` set. */
 export function marked(e: Expr): { label: string; hidden: boolean } | null {
@@ -70,6 +70,7 @@ export function hasMarked(e: Expr): boolean {
  */
 export function Formula({ e, bare = false }: { e: Expr; bare?: boolean }) {
   const owners = useContext(MarkOwners);
+  const { colors } = useContext(GuessContext);
   /** Whether this marked node carries its label's box (see MarkOwners). */
   const owns = (node: Expr, label: string) => !owners || !owners.has(label) || owners.get(label) === node;
   const child = (c: Expr, paren: boolean, childBare = false) => {
@@ -85,7 +86,16 @@ export function Formula({ e, bare = false }: { e: Expr; bare?: boolean }) {
         body = <span className="text-amber-300/90">{e.value < 0 ? `(−${-e.value})` : e.value}</span>;
         break;
       }
-      const chip = m.hidden ? (
+      const tint = colors?.[m.label];
+      const chip = m.hidden && tint ? (
+        <span
+          className="rounded px-1 font-semibold not-italic"
+          style={{ color: tint, backgroundColor: `${tint}26` }}
+          title="A Bag constant: the same all tour, revealed when the tour is over"
+        >
+          {m.label}
+        </span>
+      ) : m.hidden ? (
         <span className="rounded bg-amber-300/15 px-1 font-semibold not-italic text-amber-300" title="Hidden constant, revealed when the hole is over">
           {m.label}
         </span>

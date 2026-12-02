@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { type Hole } from "../levels";
 import * as sfx from "../sfx";
 import { MAX_SHOTS } from "../types";
@@ -24,6 +24,8 @@ export function HoleView({
   best,
   newBest,
   roundNote,
+  nextLabel = "Next hole →",
+  hideDetective = false,
   ...opts
 }: UseHoleOpts & {
   hole: Hole;
@@ -35,6 +37,10 @@ export function HoleView({
   newBest?: boolean;
   /** Shown at the bottom of the finish overlay (e.g. "Round complete …"). */
   roundNote?: ReactNode;
+  /** Text of the finish overlay's next button. */
+  nextLabel?: string;
+  /** Hide the overlay's own Detective badge (the Tour awards its own detective star). */
+  hideDetective?: boolean;
 }) {
   const H = useHole(hole, opts);
   const { level, target, settings, shots, flight, hold, setHold, strokes, holed, finished, busy, exploring, locked } = H;
@@ -43,10 +49,22 @@ export function HoleView({
   const isFlight = !!H.flightHole;
   const markOwners = useMemo(() => firstMarks([...shown.defs.map((d) => d.expr), shown.x, shown.y]), [shown]);
 
+  // When a hole ends, bring the finish overlay into view: on a phone the Swing button sits
+  // below the plane, so the overlay (score, stars, next) would otherwise pop up off screen.
+  const planeBox = useRef<HTMLDivElement>(null);
+  const { replay, reducedMotion } = H;
+  useEffect(() => {
+    if (!finished || replay) return;
+    const el = planeBox.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.top < 0 || r.top > window.innerHeight * 0.5) el.scrollIntoView({ block: "start", behavior: reducedMotion ? "auto" : "smooth" });
+  }, [finished, replay, reducedMotion]);
+
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       {/* left: plane */}
-      <div className={`relative self-start ${finished && ace && !H.replay ? "gd-shake" : ""}`}>
+      <div ref={planeBox} className={`relative self-start scroll-mt-4 ${finished && ace && !H.replay ? "gd-shake" : ""}`}>
         <Plane
           level={level}
           hole={target}
@@ -64,6 +82,7 @@ export function HoleView({
           contact={H.contact}
           ghostPath={isFlight ? H.ghostPath : undefined}
           mirrorAt={H.mirrorAt}
+          nextPin={H.nextPin}
         />
         {finished && !exploring && (
           <div className="gd-fade-in absolute inset-0 flex items-center justify-center rounded-2xl bg-black/55 backdrop-blur-[2px]">
@@ -96,7 +115,7 @@ export function HoleView({
                 <>
                   <p className="text-2xl font-bold text-white">Picked up</p>
                   <p className="mt-1 font-mono text-sm text-white/60">
-                    Out of swings. Scored {MAX_SHOTS + 2}.
+                    {shots.length >= MAX_SHOTS ? "Out of swings." : "You picked up."} Scored {MAX_SHOTS + 2}.
                   </p>
                 </>
               )}
@@ -112,7 +131,7 @@ export function HoleView({
                   ))}
                 </ul>
               )}
-              {detective && (
+              {detective && !hideDetective && (
                 <p
                   className="gd-flip-in mx-auto mt-2 w-fit rounded-full border border-emerald-300/40 px-3 py-0.5 font-mono text-[11px] text-emerald-300"
                   style={{ animationDelay: `${200 + calls.length * 150}ms` }}
@@ -121,7 +140,7 @@ export function HoleView({
                 </p>
               )}
               <div className="mt-4 flex flex-wrap justify-center gap-3">
-                {holed && (
+                {holed && !opts.noExplore && (
                   <button
                     type="button"
                     onClick={() => setHold(level.free[0].name)}
@@ -145,11 +164,11 @@ export function HoleView({
                     onClick={onNext}
                     className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-black hover:bg-emerald-400"
                   >
-                    Next hole →
+                    {nextLabel}
                   </button>
                 )}
               </div>
-              {roundNote && <p className="mt-4 font-mono text-sm text-white/70">{roundNote}</p>}
+              {roundNote && <div className="mt-4 font-mono text-sm text-white/70">{roundNote}</div>}
             </div>
           </div>
         )}
@@ -169,6 +188,11 @@ export function HoleView({
             </span>
           </div>
           {isFlight && level.lesson && <p className="-mt-2 mb-3 text-xs text-white/45">{level.lesson}</p>}
+          {H.pinRule && (
+            <p className="-mt-1 mb-3 font-mono text-[11px] text-amber-200/80">
+              {H.pinRule} Pin {H.pinIndex + 1}/{H.pins?.length ?? 0}; the faint flag shows the next one.
+            </p>
+          )}
           <GuessContext.Provider value={H.guessCtx}>
             <MarkOwners.Provider value={markOwners}>
             <div className="space-y-3">
@@ -317,7 +341,7 @@ export function HoleView({
             {exploring
               ? "←/→ nudge (Shift ×10) · 1/2 pick control · Esc done"
               : finished
-                ? [onNext && "N next hole", onNewPin && "R new pin", holed && "E explore"].filter(Boolean).join(" · ")
+                ? [onNext && `N ${nextLabel.replace(/\s*→\s*$/, "").toLowerCase()}`, onNewPin && "R new pin", holed && !opts.noExplore && "E explore"].filter(Boolean).join(" · ")
                 : "Space swing · ←/→ or [ ] nudge (Shift ×10) · 1/2 pick control · Z last swing"}
           </p>
           {lastShot && !holed && hc && (

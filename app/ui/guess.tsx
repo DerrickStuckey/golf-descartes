@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from "react";
 import { type Expr } from "../expr";
+import { guessVerdict, parseGuess, parseGuessTerm } from "../engine/guess";
 
 /* ---------------- Formula rendering ---------------- */
 
@@ -14,6 +15,10 @@ export const GuessContext = createContext<{
    * formula node can't be used: substitute() tidies `+ -3` into `- 3`, flipping its sign.
    */
   truth: Record<string, number>;
+  /** Labels whose guess is settled (the Tour's confirmed Notebook values): pencilled in, not editable. */
+  locked?: Record<string, boolean>;
+  /** Chip colour per label (the Tour's Bag labels). */
+  colors?: Record<string, string>;
 }>({
   guesses: {},
   setGuess: () => {},
@@ -33,7 +38,18 @@ export function Below({ children, below }: { children: React.ReactNode; below: R
 }
 
 export function GuessBox({ label }: { label: string }) {
-  const { guesses, setGuess } = useContext(GuessContext);
+  const { guesses, setGuess, locked, colors } = useContext(GuessContext);
+  if (locked?.[label] && guesses[label]) {
+    return (
+      <span
+        className="block font-mono text-[11px] italic"
+        style={{ color: colors?.[label] ?? "#fcd34d" }}
+        title={`${label}: confirmed in your Notebook`}
+      >
+        ✎ {guesses[label]}
+      </span>
+    );
+  }
   return (
     <input
       type="text"
@@ -48,32 +64,7 @@ export function GuessBox({ label }: { label: string }) {
   );
 }
 
-/** A side of a guess: a decimal, optionally times π ("2π", "-1.5pi"), or a bare "π" / "-π". */
-export function parseGuessTerm(t: string): number | null {
-  const m = /^([+-]?)((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)?(π)?$/i.exec(t);
-  if (!m || (!m[2] && !m[3])) return null;
-  const n = (m[2] ? Number(m[2]) : 1) * (m[3] ? Math.PI : 1) * (m[1] === "-" ? -1 : 1);
-  return Number.isFinite(n) ? n : null;
-}
-
-/**
- * Parse a player's guess: decimals ("1.5", "-.4"), fractions ("3/4", "-1/2"),
- * and π forms ("π", "pi", "-π/2", "2π/3"). Anything else (including "") is null.
- */
-export function parseGuess(raw: string | undefined): number | null {
-  if (raw === undefined) return null;
-  const s = raw.trim().replace(/\u2212/g, "-").replace(/\s+/g, "").replace(/pi/gi, "π");
-  if (!s) return null;
-  const parts = s.split("/");
-  if (parts.length > 2) return null;
-  const p = parseGuessTerm(parts[0]);
-  if (p === null) return null;
-  if (parts.length === 1) return p;
-  const q = parseGuessTerm(parts[1]);
-  if (q === null || q === 0) return null;
-  const v = p / q;
-  return Number.isFinite(v) ? v : null;
-}
+export { parseGuess, parseGuessTerm, guessVerdict };
 
 /**
  * The formula with every hidden constant replaced by the player's guess, or null if
@@ -101,12 +92,6 @@ export function withGuesses(e: Expr, guesses: Record<string, string>): Expr | nu
       return left && right && { ...e, left, right };
     }
   }
-}
-
-/** How close a guess came to the revealed value. */
-export function guessVerdict(guess: number, value: number): "exact" | "close" | "miss" {
-  const d = Math.abs(guess - value);
-  return d < 1e-6 ? "exact" : d < 0.5 ? "close" : "miss";
 }
 
 export function GuessNote({ label }: { label: string }) {

@@ -61,7 +61,7 @@ function occurrences(e: Expr, name: string): number {
   }
 }
 
-function checkMasking(level: Level, hole: FlightHole): string | null {
+export function checkMasking(level: Level, hole: FlightHole): string | null {
   const exprs = [...hole.masked.defs.map((d) => d.expr), hole.masked.x, hole.masked.y];
   const found = new Map<string, number>();
   for (const e of exprs) masks(e, found);
@@ -77,7 +77,7 @@ function checkMasking(level: Level, hole: FlightHole): string | null {
   return null;
 }
 
-function collisionSweep(level: Level, hole: FlightHole, full: boolean): string | null {
+export function collisionSweep(level: Level, hole: FlightHole, full: boolean): string | null {
   const grid = settingsGrid(level.free);
   const land = compiledOf(hole);
   const one = { t: 1 };
@@ -200,7 +200,7 @@ function templateCheck(level: Level): Check {
  * Every water hazard must be reachable: some grid setting's t = 1 landing falls inside it,
  * or its penalty can never happen. (Independent of the generator's own waterReachable.)
  */
-function unreachableWater(level: Level, hole: FlightHole): string | null {
+export function unreachableWater(level: Level, hole: FlightHole): string | null {
   const water = hole.hazards.filter((h) => h.kind === "water");
   if (water.length === 0) return null;
   const run = compiledOf(level);

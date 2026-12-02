@@ -13,6 +13,7 @@ import { evaluateDefs, varsOf, type Env } from "../expr";
 import { PLANE, roundTo, substitute, type Hole, type Level, type Settings } from "../levels";
 import { compiledOf, samplePath, TEE } from "./flight";
 import { firstContact, hazardDist, inPolygon, pathClearance, type Hazard } from "./hazards";
+import { generatePins } from "./pins";
 import { settingsGrid, verifyUnique } from "./solve";
 import type { Point } from "./types";
 
@@ -53,8 +54,13 @@ export type FlightOpts = {
   pinned?: Env;
   /** Labels for pinned constants (default `?<bagKey>` from level.bag, e.g. ?carry). */
   labels?: Record<string, string>;
-  /** Required when level.pin is set: returns pins[0..n) (pins[0] = target) or null to re-roll. */
+  /**
+   * Moving pins (level.pin): returns pins[0..n) (pins[0] = target) or null to re-roll.
+   * Defaults to engine/pins generatePins for levels with a pin rule.
+   */
   pins?: (ctx: PinContext) => Point[] | null;
+  /** Attempt budget (default FLIGHT_ATTEMPTS). scripts/checks/tour.ts uses 1 to measure acceptance. */
+  attempts?: number;
 };
 
 export const FLIGHT_ATTEMPTS = 500;
@@ -237,8 +243,8 @@ function chooseHidden(level: Level, fixed: Env, pinned: Env, labels: Record<stri
  */
 export function generateFlightHole(level: Level, rng: () => number = Math.random, opts: FlightOpts = {}): FlightHole {
   const pinned = opts.pinned ?? {};
-  if (level.pin && !opts.pins) throw new FlightGenerationError(`"${level.name}" has a moving pin: pass opts.pins`);
-  for (let attempt = 0; attempt < FLIGHT_ATTEMPTS; attempt++) {
+  const makePins = opts.pins ?? generatePins;
+  for (let attempt = 0; attempt < (opts.attempts ?? FLIGHT_ATTEMPTS); attempt++) {
     const fixed: Env = {};
     for (const [name, choices] of Object.entries(level.fixed)) fixed[name] = name in pinned ? pinned[name] : choose(choices, rng);
     for (const [name, value] of Object.entries(pinned)) fixed[name] = value;
@@ -276,8 +282,8 @@ export function generateFlightHole(level: Level, rng: () => number = Math.random
     }
 
     let pins: Point[] | undefined;
-    if (level.pin && opts.pins) {
-      const p = opts.pins({ level, fixed, solution, target, hazards, rng });
+    if (level.pin) {
+      const p = makePins({ level, fixed, solution, target, hazards, rng });
       if (!p) continue;
       pins = p;
     }
