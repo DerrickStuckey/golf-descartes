@@ -1,11 +1,12 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { CONSTANTS, precedence, type Expr } from "./expr";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { CONSTANTS, evaluate, evaluateDefs, precedence, type Expr } from "./expr";
 import {
-  CURVE_LIMIT, LEVELS, PLANE, computeShot, exploreCurve, generateHole,
+  CURVE_LIMIT, DAILY_SALT, LEVELS, PLANE, computeShot, dailyHole, exploreCurve, generateHole, nudge,
   type Curve, type Hole, type Level, type Settings, type Slider,
 } from "./levels";
+import * as sfx from "./sfx";
 
 const MAX_SHOTS = 10;
 const FLIGHT_MS = 900;
@@ -45,10 +46,19 @@ function relPar(d: number) {
 
 /* ---------------- Formula rendering ---------------- */
 
-/** Scratchpad guesses for hidden constants, keyed by label. Purely for the player's notes. */
-const GuessContext = createContext<{ guesses: Record<string, string>; setGuess: (label: string, v: string) => void }>({
+/** Guesses for hidden constants, keyed by label: they drive the theory ghost and the reveal check. */
+const GuessContext = createContext<{
+  guesses: Record<string, string>;
+  setGuess: (label: string, v: string) => void;
+  /**
+   * True hidden values by label, filled in only once the hole is over. The revealed
+   * formula node can't be used: substitute() tidies `+ -3` into `- 3`, flipping its sign.
+   */
+  truth: Record<string, number>;
+}>({
   guesses: {},
   setGuess: () => {},
+  truth: {},
 });
 
 /** Hangs its content just below the wrapped element without affecting the formula's layout. */
@@ -68,7 +78,8 @@ function GuessBox({ label }: { label: string }) {
   return (
     <input
       type="text"
-      inputMode="decimal"
+      autoComplete="off"
+      spellCheck={false}
       value={guesses[label] ?? ""}
       onChange={(ev) => setGuess(label, ev.target.value)}
       placeholder="guess"
@@ -78,9 +89,82 @@ function GuessBox({ label }: { label: string }) {
   );
 }
 
+/** A side of a guess: a decimal, optionally times π ("2π", "-1.5pi"), or a bare "π" / "-π". */
+function parseGuessTerm(t: string): number | null {
+  const m = /^([+-]?)((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)?(π)?$/i.exec(t);
+  if (!m || (!m[2] && !m[3])) return null;
+  const n = (m[2] ? Number(m[2]) : 1) * (m[3] ? Math.PI : 1) * (m[1] === "-" ? -1 : 1);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Parse a player's guess: decimals ("1.5", "-.4"), fractions ("3/4", "-1/2"),
+ * and π forms ("π", "pi", "-π/2", "2π/3"). Anything else (including "") is null.
+ */
+function parseGuess(raw: string | undefined): number | null {
+  if (raw === undefined) return null;
+  const s = raw.trim().replace(/\u2212/g, "-").replace(/\s+/g, "").replace(/pi/gi, "π");
+  if (!s) return null;
+  const parts = s.split("/");
+  if (parts.length > 2) return null;
+  const p = parseGuessTerm(parts[0]);
+  if (p === null) return null;
+  if (parts.length === 1) return p;
+  const q = parseGuessTerm(parts[1]);
+  if (q === null || q === 0) return null;
+  const v = p / q;
+  return Number.isFinite(v) ? v : null;
+}
+
+/**
+ * The formula with every hidden constant replaced by the player's guess, or null if
+ * any guess is missing or unreadable. Masked nodes still carry the true value, so it
+ * must never be used here: a missing guess means no ghost, never a fallback.
+ */
+function withGuesses(e: Expr, guesses: Record<string, string>): Expr | null {
+  switch (e.kind) {
+    case "num": {
+      if (!e.mask) return e;
+      const g = parseGuess(guesses[e.mask]);
+      return g === null ? null : { kind: "num", value: g };
+    }
+    case "var":
+      return e;
+    case "neg":
+    case "fn":
+    case "call": {
+      const arg = withGuesses(e.arg, guesses);
+      return arg && { ...e, arg };
+    }
+    case "bin": {
+      const left = withGuesses(e.left, guesses);
+      const right = withGuesses(e.right, guesses);
+      return left && right && { ...e, left, right };
+    }
+  }
+}
+
+/** How close a guess came to the revealed value. */
+function guessVerdict(guess: number, value: number): "exact" | "close" | "miss" {
+  const d = Math.abs(guess - value);
+  return d < 1e-6 ? "exact" : d < 0.5 ? "close" : "miss";
+}
+
 function GuessNote({ label }: { label: string }) {
-  const guess = useContext(GuessContext).guesses[label]?.trim();
-  return guess ? <span className="font-mono text-[11px] text-white/40">guess {guess}</span> : null;
+  const { guesses, truth } = useContext(GuessContext);
+  const raw = guesses[label]?.trim();
+  if (!raw) return null;
+  const g = parseGuess(raw);
+  const value = truth[label];
+  if (g === null || value === undefined) return <span className="font-mono text-[11px] text-white/40">guess {raw}</span>;
+  const v = guessVerdict(g, value);
+  return v === "exact" ? (
+    <span className="font-mono text-[11px] text-emerald-300">✓ called it</span>
+  ) : v === "close" ? (
+    <span className="font-mono text-[11px] text-amber-300">≈ guess {raw}</span>
+  ) : (
+    <span className="font-mono text-[11px] text-rose-300">✗ guess {raw}</span>
+  );
 }
 
 /** A hidden (or just revealed) constant, as a number node with `mask` or `reveal` set. */
@@ -208,8 +292,30 @@ function FormulaLine({ label, e }: { label: string; e: Expr }) {
 
 /* ---------------- The x–y plane ---------------- */
 
-/** `lost`: the shot was undefined (e.g. a divide by zero), so the ball just fades away. */
-type Flight = { from: Point; to: Point; lost: boolean };
+/**
+ * `lost`: the shot was undefined (e.g. a divide by zero), so the ball just fades away.
+ * `settle`: ms of purely visual landing juice after the arc (hop, lip-out or cup drop);
+ * 0 under reduced motion. `lip`: a near miss that curls around the rim.
+ */
+type Flight = { from: Point; to: Point; lost: boolean; status: Shot["status"]; lip: boolean; settle: number };
+
+function prefersReducedMotion() {
+  try {
+    return typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return false;
+  }
+}
+
+function settleMs(status: Shot["status"], lip: boolean) {
+  if (prefersReducedMotion() || status === "lost") return 0;
+  if (status === "in") return 520;
+  return lip ? 400 : 220;
+}
+
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+const easeOut = (v: number) => 1 - Math.pow(1 - v, 2);
+const easeInOut = (v: number) => (v < 0.5 ? 2 * v * v : 1 - Math.pow(-2 * v + 2, 2) / 2);
 
 /** How far past the grid a ball is ever drawn; the margin around the grid is a bit wider. */
 const EDGE = PLANE + 0.9;
@@ -233,6 +339,61 @@ function FarMarker({ at, toward, color }: { at: Point; toward: Point; color: str
     <g transform={`translate(${at.x} ${-at.y}) rotate(${angle})`} fill="none" stroke={color} strokeWidth={0.09} strokeLinecap="round" strokeLinejoin="round">
       <path d="M 0.42 -0.2 L 0.62 0 L 0.42 0.2" />
       <path d="M 0.68 -0.2 L 0.88 0 L 0.68 0.2" opacity={0.6} />
+    </g>
+  );
+}
+
+type Box = { x0: number; y0: number; x1: number; y1: number };
+const overlaps = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+
+const GHOST_FONT = 0.45;
+const GHOST_TEXT = "your model";
+
+/**
+ * The player's theory: a dashed amber ring where their guesses say this swing lands.
+ * `avoid`: boxes (SVG coordinates) the label should keep clear of, e.g. the hot/cold
+ * callout and the flag.
+ */
+function GhostBall({ at, avoid = [] }: { at: Point; avoid?: Box[] }) {
+  const g = placeOnPlane(at);
+  const w = GHOST_TEXT.length * GHOST_FONT * 0.6;
+  const lim = PLANE + PAD;
+  const box = (left: boolean, below: boolean): Box => {
+    const x = left ? g.x - 0.5 : g.x + 0.5;
+    const base = below ? -g.y + 0.9 : -g.y - 0.45;
+    return { x0: left ? x - w : x, x1: left ? x : x + w, y0: base - GHOST_FONT, y1: base + 0.1 };
+  };
+  // Preferred side first (as before), then the other placements; the first clear one wins.
+  const prefLeft = g.x > PLANE - 3.5;
+  const prefBelow = g.y > PLANE - 1.2;
+  const options: [boolean, boolean][] = [
+    [prefLeft, prefBelow],
+    [!prefLeft, prefBelow],
+    [prefLeft, !prefBelow],
+    [!prefLeft, !prefBelow],
+  ];
+  const fits = (b: Box) => b.x0 >= -lim && b.x1 <= lim && b.y0 >= -lim && b.y1 <= lim;
+  const pick =
+    options.find(([l, b]) => {
+      const bx = box(l, b);
+      return fits(bx) && !avoid.some((a) => overlaps(bx, a));
+    }) ?? options[0];
+  const [labelLeft, labelBelow] = pick;
+  return (
+    <g pointerEvents="none" aria-hidden="true">
+      <circle cx={g.x} cy={-g.y} r={0.34} fill="none" stroke="#fbbf24" strokeWidth={0.07} strokeDasharray="0.15 0.1" opacity={0.85} />
+      {g.far && <FarMarker at={g} toward={at} color="#fbbf24" />}
+      <text
+        x={labelLeft ? g.x - 0.5 : g.x + 0.5}
+        y={labelBelow ? -g.y + 0.9 : -g.y - 0.45}
+        textAnchor={labelLeft ? "end" : "start"}
+        fontSize={GHOST_FONT}
+        fontFamily="ui-monospace, monospace"
+        fill="#fbbf24"
+        opacity={0.85}
+      >
+        {GHOST_TEXT}
+      </text>
     </g>
   );
 }
@@ -274,16 +435,30 @@ function Plane({
   shots,
   flight,
   onFlightDone,
+  onLand,
+  onCup,
   curve,
+  feedback,
+  ghost,
 }: {
   level: Level;
   hole: Point;
   shots: Shot[];
   flight: Flight | null;
   onFlightDone: () => void;
+  /** Fires once when the arc touches down (before any settle animation). */
+  onLand?: () => void;
+  /** Fires once when a holed ball drops into the cup. */
+  onCup?: () => void;
   curve?: Curve | null;
+  feedback?: Feedback | null;
+  /** Where the player's guessed constants say the current settings would land. */
+  ghost?: Point | null;
 }) {
-  const [progress, setProgress] = useState(0);
+  // Progress is stored with the flight it belongs to, so an interrupted flight's
+  // progress (which can exceed 1 in the settle phase) never leaks into the next one.
+  const [anim, setAnim] = useState<{ flight: Flight | null; progress: number }>({ flight: null, progress: 0 });
+  const progress = anim.flight === flight ? anim.progress : 0;
   // Hovering (or tapping) any landed ball labels every ball with its settings.
   const [showTips, setShowTips] = useState(false);
 
@@ -291,14 +466,25 @@ function Plane({
     if (!flight) return;
     let raf = 0;
     const start = performance.now();
+    const total = FLIGHT_MS + flight.settle;
+    let landed = false;
+    let cupped = false;
     const loop = () => {
-      const t = (performance.now() - start) / FLIGHT_MS;
-      if (t >= 1) {
-        setProgress(0);
+      const elapsed = performance.now() - start;
+      if (!landed && elapsed >= FLIGHT_MS) {
+        landed = true;
+        onLand?.();
+      }
+      if (flight.status === "in" && !cupped && elapsed >= FLIGHT_MS + flight.settle * 0.6) {
+        cupped = true;
+        onCup?.();
+      }
+      if (elapsed >= total) {
+        setAnim({ flight: null, progress: 0 });
         onFlightDone();
         return;
       }
-      setProgress(t);
+      setAnim({ flight, progress: elapsed / FLIGHT_MS });
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
@@ -325,8 +511,72 @@ function Plane({
   }
 
   let ball: React.ReactNode = null;
-  if (flight) {
-    const t = progress;
+  let flagTilt = 0;
+  if (flight && progress > 1 && flight.settle > 0 && !flight.lost) {
+    // Settle phase: purely visual, and every path ends exactly at the true landing point
+    // (a holed ball ends in the cup, where its recorded landing already is).
+    const u = clamp01(((progress - 1) * FLIGHT_MS) / flight.settle);
+    const L = placeOnPlane(flight.to);
+    const BALL_R = 0.28;
+    let bx = L.x;
+    let by = L.y;
+    let lift = 0;
+    let r = BALL_R;
+    let dust: React.ReactNode = null;
+    if (flight.status === "in") {
+      // Roll to the centre of the cup, then drop (shrink) into it; the flag wobbles.
+      const a = easeInOut(clamp01(u / 0.45));
+      bx = L.x + (hole.x - L.x) * a;
+      by = L.y + (hole.y - L.y) * a;
+      r = BALL_R * (1 - easeOut(clamp01((u - 0.45) / 0.4)));
+      flagTilt = 9 * Math.sin(18 * u) * Math.exp(-3 * u) * (1 - u);
+    } else if (flight.lip) {
+      // Lip-out: run to the rim, curl ~70° around it, then spin back out to the landing.
+      const dx = L.x - hole.x;
+      const dy = L.y - hole.y;
+      const rimR = level.radius + 0.05;
+      const a0 = Math.atan2(dy, dx);
+      // Curl in the direction the ball was travelling across the cup.
+      const fx = L.x - flight.from.x;
+      const fy = L.y - flight.from.y;
+      const dir = fx * dy - fy * dx >= 0 ? 1 : -1;
+      const rimAt = (ang: number) => ({ x: hole.x + rimR * Math.cos(ang), y: hole.y + rimR * Math.sin(ang) });
+      const start = rimAt(a0);
+      const end = rimAt(a0 + dir * ((70 * Math.PI) / 180));
+      let p: Point;
+      if (u < 0.4) {
+        const k = easeOut(u / 0.4);
+        p = { x: L.x + (start.x - L.x) * k, y: L.y + (start.y - L.y) * k };
+      } else if (u < 0.75) {
+        p = rimAt(a0 + dir * ((70 * Math.PI) / 180) * easeInOut((u - 0.4) / 0.35));
+      } else {
+        const k = easeInOut((u - 0.75) / 0.25);
+        p = { x: end.x + (L.x - end.x) * k, y: end.y + (L.y - end.y) * k };
+      }
+      if (u >= 1) p = { x: L.x, y: L.y };
+      bx = p.x;
+      by = p.y;
+    } else {
+      // A small hop and a puff of dust at the landing.
+      lift = Math.sin(Math.PI * u) * 0.35;
+      r = BALL_R + Math.sin(Math.PI * u) * 0.04;
+      dust = (
+        <circle cx={L.x} cy={-L.y} r={0.3 + u * 0.9} fill="none" stroke="#d6d3d1" strokeWidth={0.05} opacity={0.6 * (1 - u)} />
+      );
+    }
+    ball = (
+      <g pointerEvents="none">
+        {dust}
+        {r > 0.01 && (
+          <>
+            <ellipse cx={bx} cy={-by} rx={0.3 * (r / BALL_R)} ry={0.18 * (r / BALL_R)} fill="rgba(0,0,0,0.45)" />
+            <circle cx={bx} cy={-by - lift} r={r} fill="#fff" stroke="rgba(0,0,0,0.3)" strokeWidth={0.04} />
+          </>
+        )}
+      </g>
+    );
+  } else if (flight) {
+    const t = Math.min(1, progress);
     const ease = 1 - Math.pow(1 - t, 2);
     if (flight.lost) {
       // Undefined shot: the ball climbs off the tee and fades out without landing.
@@ -400,8 +650,10 @@ function Plane({
       {/* green + hole */}
       <circle cx={hole.x} cy={-hole.y} r={level.radius * 2.6} fill="url(#green)" />
       <circle cx={hole.x} cy={-hole.y} r={level.radius} fill="#07130c" stroke="#a7f3d0" strokeWidth={0.06} />
-      <line x1={hole.x} y1={-hole.y} x2={hole.x} y2={-hole.y - 3} stroke="#e5e7eb" strokeWidth={0.07} />
-      <path d={`M ${hole.x} ${-hole.y - 3} l 1.3 0.45 l -1.3 0.45 z`} fill="#f43f5e" />
+      <g transform={flagTilt ? `rotate(${flagTilt} ${hole.x} ${-hole.y})` : undefined}>
+        <line x1={hole.x} y1={-hole.y} x2={hole.x} y2={-hole.y - 3} stroke="#e5e7eb" strokeWidth={0.07} />
+        <path d={`M ${hole.x} ${-hole.y - 3} l 1.3 0.45 l -1.3 0.45 z`} fill="#f43f5e" />
+      </g>
 
       {/* tee */}
       <rect x={-0.25} y={-0.25} width={0.5} height={0.5} fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth={0.05} transform="rotate(45)" />
@@ -421,7 +673,7 @@ function Plane({
             onClick={() => setShowTips((v) => !v)}
           >
             <circle cx={p.x} cy={-p.y} r={0.65} fill="transparent" />
-            <circle cx={p.x} cy={-p.y} r={isLast ? 0.28 : 0.2} fill={s.status === "in" ? "#fff" : s.status === "ob" ? "#fb7185" : "#e5e7eb"} />
+            <circle cx={p.x} cy={-p.y} r={s.status === "in" ? 0.16 : isLast ? 0.28 : 0.2} fill={s.status === "in" ? "#fff" : s.status === "ob" ? "#fb7185" : "#e5e7eb"} />
             {p.far && <FarMarker at={p} toward={s.landing} color="#fb7185" />}
             {!showTips && (
               // Keep the label on the inward side when the ball is near or past an edge.
@@ -438,9 +690,92 @@ function Plane({
           </g>
         );
       })}
+      {ghost && !flight && (
+        <GhostBall
+          at={ghost}
+          avoid={[
+            // flag and cup
+            { x0: hole.x - level.radius - 0.1, x1: hole.x + 1.5, y0: -hole.y - 3.1, y1: -hole.y + level.radius + 0.1 },
+            ...(feedback ? [feedbackBox(feedback)] : []),
+          ]}
+        />
+      )}
       {curve && <CurveLayer curve={curve} />}
       {tips}
+      {!flight && feedback && <FeedbackLayer key={feedback.key} fb={feedback} />}
       {ball}
+    </svg>
+  );
+}
+
+/* ---------------- Celebration confetti ---------------- */
+
+const CONFETTI_MS = 1600;
+const CONFETTI_GRAVITY = 14;
+const CONFETTI_MIXED = ["#34d399", "#7dd3fc", "#fbbf24", "#fb7185", "#c4b5fd"];
+const CONFETTI_GOLD = ["#fbbf24", "#fde68a", "#f59e0b"];
+
+type Particle = { vx: number; vy: number; spin: number; rot0: number; color: string; w: number; h: number };
+
+/**
+ * A burst from the hole, drawn in its own SVG layer above the score card so it isn't
+ * dimmed by the overlay. Positions are a closed-form function of time, so the only
+ * state is the clock. Not mounted under reduced motion.
+ */
+function Confetti({ at, count, gold }: { at: Point; count: number; gold: boolean }) {
+  const [particles] = useState<Particle[]>(() => {
+    const colors = gold ? CONFETTI_GOLD : CONFETTI_MIXED;
+    return Array.from({ length: count }, () => {
+      const ang = Math.random() * Math.PI * 2;
+      const speed = 5 + Math.random() * 7;
+      return {
+        vx: Math.cos(ang) * speed,
+        vy: Math.sin(ang) * speed - 7, // screen y is down: bias upward
+        spin: (Math.random() - 0.5) * 900,
+        rot0: Math.random() * 360,
+        color: colors[Math.floor(Math.random() * colors.length)],
+        w: 0.25,
+        h: 0.12,
+      };
+    });
+  });
+  const [t, setT] = useState(0);
+  useEffect(() => {
+    let raf = 0;
+    const start = performance.now();
+    const loop = () => {
+      const ms = performance.now() - start;
+      setT(Math.min(ms, CONFETTI_MS) / 1000);
+      if (ms < CONFETTI_MS) raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+  if (t * 1000 >= CONFETTI_MS) return null;
+  const fade = clamp01((CONFETTI_MS / 1000 - t) / 0.4);
+  return (
+    <svg
+      viewBox={`${-PLANE - PAD} ${-PLANE - PAD} ${2 * (PLANE + PAD)} ${2 * (PLANE + PAD)}`}
+      className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+      aria-hidden="true"
+    >
+      <g opacity={fade}>
+        {particles.map((p, i) => {
+          const x = at.x + p.vx * t;
+          const y = -at.y + p.vy * t + 0.5 * CONFETTI_GRAVITY * t * t;
+          return (
+            <rect
+              key={i}
+              x={-p.w / 2}
+              y={-p.h / 2}
+              width={p.w}
+              height={p.h}
+              fill={p.color}
+              transform={`translate(${x} ${y}) rotate(${p.rot0 + p.spin * t})`}
+            />
+          );
+        })}
+      </g>
     </svg>
   );
 }
@@ -474,6 +809,258 @@ function saveBest(b: Record<number, number>) {
     /* ignore */
   }
   bestListeners.forEach((cb) => cb());
+}
+
+/* ---------------- Daily course persistence and sharing ---------------- */
+
+type Mode = "practice" | "daily";
+/** One finished (or in-progress, for daily) hole as the share grid needs it. */
+type HoleRecord = { shots: Shot[]; target: Point; score: number | null; detective?: boolean };
+type DailyHoleRecord = HoleRecord & { guesses: Record<string, string> };
+type DailyStore = { v: 1; holes: Record<number, DailyHoleRecord> };
+
+const DAILY_PREFIX = `golf-descartes-daily-${DAILY_SALT}-`;
+const PICKED_UP = MAX_SHOTS + 2;
+
+/** Today's local date as YYYY-MM-DD. */
+function localDate(d = new Date()) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function isPoint(p: unknown): p is Point {
+  return !!p && typeof (p as Point).x === "number" && typeof (p as Point).y === "number";
+}
+
+function readDaily(date: string): DailyStore {
+  const empty: DailyStore = { v: 1, holes: {} };
+  try {
+    const raw = JSON.parse(localStorage.getItem(DAILY_PREFIX + date) || "null");
+    if (!raw || raw.v !== 1 || typeof raw.holes !== "object" || !raw.holes) return empty;
+    const holes: Record<number, DailyHoleRecord> = {};
+    for (const [k, r] of Object.entries(raw.holes as Record<string, Partial<DailyHoleRecord>>)) {
+      const i = Number(k);
+      if (!(i >= 0 && i < LEVELS.length) || !r || !Array.isArray(r.shots) || !isPoint(r.target)) continue;
+      holes[i] = {
+        shots: r.shots.filter((s) => s && isPoint(s.landing) && s.settings).slice(0, MAX_SHOTS),
+        target: r.target,
+        score: typeof r.score === "number" ? r.score : null,
+        detective: !!r.detective,
+        guesses: r.guesses && typeof r.guesses === "object" ? r.guesses : {},
+      };
+    }
+    return { v: 1, holes };
+  } catch {
+    return empty;
+  }
+}
+
+function writeDaily(date: string, store: DailyStore) {
+  try {
+    localStorage.setItem(DAILY_PREFIX + date, JSON.stringify(store));
+    // Older days' courses are never needed again. Only prune strictly older dates: a tab
+    // still pinned to yesterday must never delete today's progress written by another tab.
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith("golf-descartes-daily-") || k === DAILY_PREFIX + date) continue;
+      const m = /(\d{4}-\d{2}-\d{2})$/.exec(k);
+      // Other salts / malformed keys are stale formats; dated keys go only if older.
+      if (!k.startsWith(DAILY_PREFIX) || !m || m[1] < date) localStorage.removeItem(k);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Merge a patch into one hole of a day's stored course and return the new store. */
+function patchDaily(date: string, i: number, patch: Partial<DailyHoleRecord> & { target: Point }): DailyStore {
+  const store = readDaily(date);
+  const prev = store.holes[i] ?? { shots: [], score: null, guesses: {} };
+  const next: DailyStore = { v: 1, holes: { ...store.holes, [i]: { ...prev, ...patch } } };
+  writeDaily(date, next);
+  return next;
+}
+
+function scoreEmoji(score: number, par: number) {
+  if (score >= PICKED_UP) return "❌";
+  const d = score - par;
+  return score === 1 || d <= -2 ? "🦅" : d === -1 ? "🐦" : d === 0 ? "⛳" : d === 1 ? "🟨" : "🟥";
+}
+
+function shotDot(s: Shot, target: Point) {
+  if (s.status === "in") return "⛳";
+  if (s.status === "lost" || s.status === "ob") return "⚫";
+  const d = Math.hypot(s.landing.x - target.x, s.landing.y - target.y);
+  return d < 1 ? "🟢" : d < 3 ? "🟡" : d < 6 ? "🟠" : "🔴";
+}
+
+/** Spoiler-free result: scores and how close each swing came, never constants or coordinates. */
+function shareText(label: string, card: (number | null)[], history: (HoleRecord | null)[]) {
+  const total = card.reduce<number>((a, v) => a + (v ?? 0), 0);
+  const par = card.reduce<number>((a, v, i) => a + (v === null ? 0 : LEVELS[i].par), 0);
+  const lines = [`Golf DesCartes ${label} ${relPar(total - par)} (${total}/${par})`];
+  card.forEach((sc, i) => {
+    if (sc === null) return;
+    const h = history[i];
+    const dots = h ? h.shots.map((s) => shotDot(s, h.target)).join("") : "";
+    lines.push(`${i + 1} ${scoreEmoji(sc, LEVELS[i].par)} ${dots}${h?.detective ? " 🔍" : ""}`.trimEnd());
+  });
+  return lines.join("\n");
+}
+
+const MODE_KEY = "golf-descartes-mode";
+function readMode(): Mode {
+  try {
+    return localStorage.getItem(MODE_KEY) === "daily" ? "daily" : "practice";
+  } catch {
+    return "practice";
+  }
+}
+function saveMode(m: Mode) {
+  try {
+    localStorage.setItem(MODE_KEY, m);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Where a daily round opens: the first unfinished hole of that day's course. */
+function firstOpenDaily(store: DailyStore) {
+  const first = LEVELS.findIndex((_, i) => store.holes[i]?.score == null);
+  return first === -1 ? 0 : first;
+}
+
+/** The opening state: practice hole 1, or (after a reload mid-daily) today's course. */
+function initialState() {
+  const mode = readMode();
+  const today = localDate();
+  const daily = readDaily(today);
+  if (mode === "daily") {
+    const idx = firstOpenDaily(daily);
+    const rec = daily.holes[idx];
+    const saved = rec?.shots ?? [];
+    const last = saved[saved.length - 1];
+    return {
+      mode, today, daily, idx,
+      hole: dailyHole(today, idx),
+      shots: saved,
+      guesses: rec?.guesses ?? {},
+      settings: last ? { values: { ...last.settings.values }, fns: { ...last.settings.fns } } : initSettings(LEVELS[idx]),
+      replay: rec?.score != null,
+    };
+  }
+  return {
+    mode, today, daily, idx: 0,
+    hole: generateHole(LEVELS[0]),
+    shots: [] as Shot[],
+    guesses: {} as Record<string, string>,
+    settings: initSettings(LEVELS[0]),
+    replay: false,
+  };
+}
+
+function flushDailyGuesses(p: { today: string; idx: number; target: Point; guesses: Record<string, string> } | null) {
+  if (!p) return;
+  const rec = readDaily(p.today).holes[p.idx];
+  if (!rec && Object.values(p.guesses).every((g) => !g)) return;
+  if (rec && JSON.stringify(rec.guesses) === JSON.stringify(p.guesses)) return;
+  patchDaily(p.today, p.idx, { target: p.target, guesses: p.guesses });
+}
+
+/** A practice hole parked while the player visits the daily course. */
+type PracticeStash = { idx: number; hole: Hole; settings: Settings; shots: Shot[]; guesses: Record<string, string> };
+
+function msToMidnight() {
+  const now = new Date();
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  return next.getTime() - now.getTime();
+}
+
+/** `date`: the course the player is on. Once the local date differs, a new course is ready. */
+function NextCourse({ date, onReady }: { date: string; onReady: () => void }) {
+  const [now, setNow] = useState(() => ({ left: msToMidnight(), day: localDate() }));
+  useEffect(() => {
+    const id = setInterval(() => setNow({ left: msToMidnight(), day: localDate() }), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const left = now.left;
+  if (now.day !== date) {
+    return (
+      <button type="button" onClick={onReady} className="mt-2 font-mono text-xs text-emerald-300 underline">
+        A new course is ready. Play it
+      </button>
+    );
+  }
+  const s = Math.floor(left / 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return (
+    <p className="mt-2 font-mono text-xs text-white/50">
+      Next course in {p(Math.floor(s / 3600))}:{p(Math.floor(s / 60) % 60)}:{p(s % 60)}
+    </p>
+  );
+}
+
+function ShareButton({ text }: { text: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "manual">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+  const copy = async () => {
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      // Older browsers / insecure contexts: the hidden-textarea copy trick.
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    setState(ok ? "copied" : "manual");
+    if (ok) {
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setState("idle"), 1500);
+    }
+  };
+  return (
+    <div className="mt-3 flex flex-col items-center gap-2">
+      <pre className="rounded-lg bg-black/40 px-3 py-2 text-left font-mono text-xs leading-relaxed text-white/80">{text}</pre>
+      <button
+        type="button"
+        onClick={copy}
+        className="rounded-lg border border-emerald-300/40 px-4 py-1.5 text-sm text-emerald-200 hover:border-emerald-300/70 hover:text-emerald-100"
+      >
+        <span aria-live="polite">{state === "copied" ? "Copied!" : "Copy result"}</span>
+      </button>
+      {state === "manual" && (
+        <textarea
+          readOnly
+          autoFocus
+          rows={Math.min(11, text.split("\n").length)}
+          value={text}
+          onFocus={(e) => e.currentTarget.select()}
+          aria-label="Result to copy"
+          className="w-64 rounded border border-white/15 bg-black/40 p-2 font-mono text-xs text-white"
+        />
+      )}
+    </div>
+  );
 }
 
 /* ---------------- Game ---------------- */
@@ -534,20 +1121,85 @@ function NumberBox({
   );
 }
 
+const REPEAT_DELAY_MS = 350;
+const REPEAT_EVERY_MS = 60;
+
+/** A − or + button: one step on press, then auto-repeats while held. */
+function StepButton({
+  label,
+  disabled,
+  onStep,
+  children,
+}: {
+  label: string;
+  disabled: boolean;
+  onStep: () => void;
+  children: React.ReactNode;
+}) {
+  const timers = useRef<{ delay?: ReturnType<typeof setTimeout>; every?: ReturnType<typeof setInterval> }>({});
+  const stepRef = useRef(onStep);
+  useEffect(() => {
+    stepRef.current = onStep;
+  });
+  const stop = useCallback(() => {
+    clearTimeout(timers.current.delay);
+    clearInterval(timers.current.every);
+    timers.current = {};
+  }, []);
+  useEffect(() => stop, [stop]);
+  useEffect(() => {
+    if (disabled) stop();
+  }, [disabled, stop]);
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      disabled={disabled}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault(); // keep focus where it is and avoid text selection on long press
+        sfx.unlock();
+        stop();
+        stepRef.current();
+        timers.current.delay = setTimeout(() => {
+          timers.current.every = setInterval(() => stepRef.current(), REPEAT_EVERY_MS);
+        }, REPEAT_DELAY_MS);
+      }}
+      onPointerUp={stop}
+      onPointerLeave={stop}
+      onPointerCancel={stop}
+      onContextMenu={(e) => e.preventDefault()}
+      // Pointer presses step in onPointerDown; this only handles keyboard activation (detail 0).
+      onClick={(e) => {
+        if (e.detail === 0) stepRef.current();
+      }}
+      className="flex h-8 w-8 shrink-0 touch-manipulation select-none items-center justify-center rounded-lg border border-white/10 font-mono text-base text-white/60 transition-colors hover:border-white/25 hover:text-white active:bg-white/10 disabled:opacity-40 disabled:hover:border-white/10 disabled:hover:text-white/60"
+    >
+      {children}
+    </button>
+  );
+}
+
 function SliderControl({
   s,
   value,
   disabled,
   onChange,
+  onStep,
 }: {
   s: Slider;
   value: number;
   disabled: boolean;
   onChange: (n: number) => void;
+  /** Move by k grid steps (applied to the latest value, so held buttons don't go stale). */
+  onStep: (k: number) => void;
 }) {
   return (
-    <label className="flex items-center gap-3">
+    <div className="flex items-center gap-2 sm:gap-3">
       <span className="w-5 font-mono text-lg italic text-sky-300">{s.name}</span>
+      <StepButton label={`decrease ${s.name}`} disabled={disabled || value <= s.min} onStep={() => onStep(-1)}>
+        −
+      </StepButton>
       <input
         type="range"
         min={s.min}
@@ -555,31 +1207,257 @@ function SliderControl({
         step={s.step}
         value={value}
         disabled={disabled}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="h-2 flex-1 cursor-pointer accent-emerald-400 disabled:opacity-50"
+        aria-label={s.name}
+        onPointerDown={() => sfx.unlock()}
+        onChange={(e) => {
+          const v = Number(e.target.value);
+          sfx.tick((v - s.min) / (s.max - s.min));
+          onChange(v);
+        }}
+        className="h-3 min-w-0 flex-1 cursor-pointer accent-emerald-400 disabled:opacity-50 [&::-moz-range-thumb]:h-5 [&::-moz-range-thumb]:w-5 [&::-webkit-slider-thumb]:h-5 [&::-webkit-slider-thumb]:w-5"
       />
+      <StepButton label={`increase ${s.name}`} disabled={disabled || value >= s.max} onStep={() => onStep(1)}>
+        +
+      </StepButton>
       <NumberBox s={s} value={value} disabled={disabled} onChange={onChange} />
-    </label>
+    </div>
+  );
+}
+
+/** A near miss within this many hole radii plays the rim (lip-out) sound. */
+const LIP_FACTOR = 1.5;
+/** The drawn green's radius, in hole radii. */
+const GREEN_FACTOR = 2.6;
+
+/* ---------------- Hot/cold landing feedback ---------------- */
+
+type HotColdTier = "in" | "lost" | "ob" | "lip" | "close" | "warmer" | "colder" | "far";
+
+const HOT = "#34d399";
+const WARM = "#fbbf24";
+const COOL = "#7dd3fc";
+const COLD = "#fb7185";
+
+const TIER_STYLE: Record<HotColdTier, { color: string; text: string }> = {
+  in: { color: HOT, text: "" },
+  lost: { color: "#c4b5fd", text: "Vanished!" },
+  ob: { color: COLD, text: "OB!" },
+  lip: { color: HOT, text: "Lipped out!" },
+  close: { color: HOT, text: "So close!" },
+  warmer: { color: WARM, text: "Warmer" },
+  colder: { color: COOL, text: "Colder" },
+  far: { color: COLD, text: "Off the green" },
+};
+
+/** Ignore distance changes smaller than this when calling a swing warmer or colder. */
+const DELTA_EPS = 0.05;
+
+function distToPin(s: Shot, target: Point): number | null {
+  return s.status === "lost" ? null : Math.hypot(s.landing.x - target.x, s.landing.y - target.y);
+}
+
+/**
+ * How the latest swing did, in distance to the pin only (never a direction in control
+ * space). `prevDist` is from the most recent earlier swing that actually landed.
+ */
+function hotCold(shots: Shot[], target: Point, radius: number) {
+  const last = shots[shots.length - 1];
+  if (!last) return null;
+  const dist = distToPin(last, target);
+  let prevDist: number | null = null;
+  for (let i = shots.length - 2; i >= 0 && prevDist === null; i--) prevDist = distToPin(shots[i], target);
+  let tier: HotColdTier;
+  if (last.status === "in") tier = "in";
+  else if (last.status === "lost" || dist === null) tier = "lost";
+  else if (last.status === "ob") tier = "ob";
+  else if (dist < LIP_FACTOR * radius) tier = "lip";
+  else if (dist < GREEN_FACTOR * radius) tier = "close";
+  else if (prevDist !== null && dist < prevDist - DELTA_EPS) tier = "warmer";
+  else if (prevDist !== null && dist > prevDist + DELTA_EPS) tier = "colder";
+  else tier = "far";
+  const delta = dist !== null && prevDist !== null ? dist - prevDist : null;
+  return { last, dist, prevDist, delta, tier, ...TIER_STYLE[tier] };
+}
+
+/** A signed number to `digits` decimals, always with an explicit sign (e.g. +3.0, −1.5). */
+function signed(n: number, digits = 1) {
+  const r = Math.round(n * 10 ** digits) / 10 ** digits;
+  if (r === 0) return (0).toFixed(digits);
+  return `${r > 0 ? "+" : "−"}${Math.abs(r).toFixed(digits)}`;
+}
+
+/** What changed between two swings' controls, e.g. "a +2" or "f sin→cos". */
+function controlChanges(level: Level, a: Settings, b: Settings) {
+  const out: { name: string; text: string; fn: boolean }[] = [];
+  for (const c of level.free) {
+    if (c.kind === "fn") {
+      if (a.fns[c.name] !== b.fns[c.name]) out.push({ name: c.name, text: `${a.fns[c.name]}→${b.fns[c.name]}`, fn: true });
+    } else {
+      const d = b.values[c.name] - a.values[c.name];
+      if (Math.abs(d) > 1e-9) out.push({ name: c.name, text: `${d > 0 ? "+" : "−"}${fmt(Math.abs(d))}`, fn: false });
+    }
+  }
+  return out;
+}
+
+/** The dimmer second line of a Swings entry: what changed since the previous swing, and how the landing moved. */
+function SwingDelta({ level, prev, cur }: { level: Level; prev: Shot; cur: Shot }) {
+  const changes = controlChanges(level, prev.settings, cur.settings);
+  const both = prev.status !== "lost" && cur.status !== "lost";
+  const dx = cur.landing.x - prev.landing.x;
+  const dy = cur.landing.y - prev.landing.y;
+  const axis = (label: string, d: number) => (
+    <span className={Math.abs(d) > DELTA_EPS ? "text-white/80" : undefined}>
+      {label} {signed(d)}
+    </span>
+  );
+  return (
+    <span className="block pl-4 text-[11px] text-white/30">
+      {changes.length === 0
+        ? "same settings"
+        : changes.map((c, k) => (
+            <span key={c.name}>
+              {k > 0 && ", "}
+              <span className={c.fn ? "text-rose-300/80" : "text-sky-300/80"}>{c.name}</span> {c.text}
+            </span>
+          ))}
+      {both && (
+        <>
+          {" ⇒ "}
+          {axis("Δx", dx)} {axis("Δy", dy)}
+        </>
+      )}
+    </span>
+  );
+}
+
+/** Ripple ring and popping callout over the ball that just landed. */
+type Feedback = { at: Point; color: string; text: string; key: number; ripple: boolean };
+
+const FB_FONT = 0.8;
+
+/** Where the callout text sits (SVG coordinates): its centre x, baseline y and width. */
+function feedbackPlacement(fb: Feedback) {
+  const p = fb.at;
+  const w = fb.text.length * FB_FONT * 0.58;
+  const lo = -PLANE - PAD + w / 2 + 0.2;
+  const hi = PLANE + PAD - w / 2 - 0.2;
+  const x = Math.min(hi, Math.max(lo, p.x));
+  // Above the ball, unless that would leave the top of the view.
+  const y = p.y > PLANE - 1.5 ? -p.y + 1.2 + FB_FONT * 0.7 : -p.y - 1.2;
+  return { x, y, w };
+}
+
+function feedbackBox(fb: Feedback): Box {
+  const { x, y, w } = feedbackPlacement(fb);
+  return { x0: x - w / 2 - 0.15, x1: x + w / 2 + 0.15, y0: y - FB_FONT, y1: y + 0.2 };
+}
+
+function FeedbackLayer({ fb }: { fb: Feedback }) {
+  const FONT = FB_FONT;
+  const p = fb.at;
+  const { x, y } = feedbackPlacement(fb);
+  return (
+    <g pointerEvents="none">
+      {fb.ripple && (
+        <circle className="gd-ripple" cx={p.x} cy={-p.y} r={1} fill="none" stroke={fb.color} strokeWidth={0.06} />
+      )}
+      <text
+        className="gd-pop"
+        x={x}
+        y={y}
+        fontSize={FONT}
+        fontWeight={700}
+        textAnchor="middle"
+        fill={fb.color}
+        stroke="rgba(0,0,0,0.65)"
+        strokeWidth={0.14}
+        paintOrder="stroke"
+        strokeLinejoin="round"
+      >
+        {fb.text}
+      </text>
+    </g>
+  );
+}
+
+function MuteButton() {
+  const [muted, setMutedState] = useState(() => sfx.isMuted());
+  const toggle = () => {
+    const next = !muted;
+    sfx.setMuted(next);
+    setMutedState(next);
+    if (!next) {
+      sfx.unlock();
+      sfx.tick(0.5);
+    }
+  };
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      aria-pressed={muted}
+      aria-label="Mute sound"
+      title={muted ? "Sound off" : "Sound on"}
+      className="rounded-lg border border-white/10 p-1.5 text-white/60 transition-colors hover:border-white/25 hover:text-white"
+    >
+      <svg viewBox="0 0 24 24" width={18} height={18} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor" fillOpacity={0.15} />
+        {muted ? (
+          <path d="m16 9 5 6m0-6-5 6" />
+        ) : (
+          <>
+            <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+            <path d="M18.5 5.5a9 9 0 0 1 0 13" />
+          </>
+        )}
+      </svg>
+    </button>
   );
 }
 
 function FunctionGolf() {
-  const [levelIdx, setLevelIdx] = useState(0);
-  const [hole, setHole] = useState<Hole>(() => generateHole(LEVELS[0]));
+  const [init] = useState(initialState);
+  const [levelIdx, setLevelIdx] = useState(init.idx);
+  const [hole, setHole] = useState<Hole>(init.hole);
   const level = hole.level;
   const target = hole.target;
 
-  const [settings, setSettings] = useState<Settings>(() => initSettings(LEVELS[0]));
-  const [shots, setShots] = useState<Shot[]>([]);
-  const [guesses, setGuesses] = useState<Record<string, string>>({});
-  const guessCtx = useMemo(
-    () => ({ guesses, setGuess: (label: string, v: string) => setGuesses((g) => ({ ...g, [label]: v })) }),
-    [guesses],
-  );
+  const [settings, setSettings] = useState<Settings>(init.settings);
+  const [shots, setShots] = useState<Shot[]>(init.shots);
+  const [guesses, setGuesses] = useState<Record<string, string>>(init.guesses);
   const [flight, setFlight] = useState<Flight | null>(null);
+  const holeOver = (shots.some((s) => s.status === "in") || shots.length >= MAX_SHOTS) && !flight;
+  const guessCtx = useMemo(
+    () => ({
+      guesses,
+      setGuess: (label: string, v: string) => setGuesses((g) => ({ ...g, [label]: v })),
+      // Only ever filled once the hole is over, so nothing can leak the hidden values early.
+      truth: holeOver ? Object.fromEntries(hole.hidden.map((h) => [h.label, h.value])) : {},
+    }),
+    [guesses, holeOver, hole],
+  );
+  /** This hole's score just beat a stored best (set where saveBest is called). */
+  const [newBest, setNewBest] = useState(false);
   /** Explore mode (unlocked by sinking the ball): which control is held fixed. */
   const [hold, setHold] = useState<string | null>(null);
   const [card, setCard] = useState<(number | null)[]>(() => LEVELS.map(() => null));
+  /** Practice: the latest finished result per hole, for the share grid. */
+  const [history, setHistory] = useState<(HoleRecord | null)[]>(() => LEVELS.map(() => null));
+  const [mode, setMode] = useState<Mode>(init.mode);
+  /** The daily course's date, fixed when daily mode is entered (so a midnight rollover can't swap pins mid-hole). */
+  const [today, setToday] = useState(init.today);
+  const [daily, setDaily] = useState<DailyStore>(init.daily);
+  /** The hole was reopened from the daily store already finished: no fanfare or confetti again. */
+  const [replay, setReplay] = useState(init.replay);
+  /** The practice hole in progress, kept while the player is on the daily course. */
+  const practiceStash = useRef<PracticeStash | null>(null);
+  /**
+   * What the scoreboard showed when the latest swing was hit. While the ball is in the
+   * air (and dropping), the card, best and share text stay as they were, so the result
+   * isn't given away before the landing. Storage is still written at swing time.
+   */
+  const [frozen, setFrozen] = useState<{ card: (number | null)[]; best: number | undefined; share: string } | null>(null);
   const bestRaw = useSyncExternalStore(subscribeBest, readBestRaw, () => "{}");
   const best = useMemo(() => parseBest(bestRaw), [bestRaw]);
 
@@ -599,46 +1477,342 @@ function FunctionGolf() {
   // Hidden constants stay masked until the hole is over.
   const shown = finished ? hole : hole.masked;
 
-  const goTo = useCallback((idx: number) => {
-    setLevelIdx(idx);
-    setHole(generateHole(LEVELS[idx]));
-    setSettings(initSettings(LEVELS[idx]));
-    setShots([]);
-    setGuesses({});
-    setFlight(null);
-    setHold(null);
-  }, []);
+  /* ----- Theory ghost: the current settings, evaluated with the player's guesses ----- */
+  const ghost = useMemo(() => {
+    if (finished || hole.hidden.length === 0) return null;
+    const m = hole.masked;
+    const defs: { name: string; expr: Expr }[] = [];
+    for (const d of m.defs) {
+      const expr = withGuesses(d.expr, guesses);
+      if (!expr) return null;
+      defs.push({ name: d.name, expr });
+    }
+    const gx = withGuesses(m.x, guesses);
+    const gy = withGuesses(m.y, guesses);
+    if (!gx || !gy) return null;
+    const env = evaluateDefs(defs, settings.values, settings.fns);
+    const p = { x: evaluate(gx, env, settings.fns), y: evaluate(gy, env, settings.fns) };
+    return Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null;
+  }, [finished, hole, guesses, settings]);
+  const ghostMiss = ghost ? Math.hypot(ghost.x - target.x, ghost.y - target.y) : null;
+  /** Per hidden constant: the parsed guess and how it compares (only computed once revealed). */
+  const calls = finished
+    ? hole.hidden.map((h) => {
+        const g = parseGuess(guesses[h.label]);
+        return { ...h, raw: guesses[h.label]?.trim() ?? "", verdict: g === null ? null : guessVerdict(g, h.value) };
+      })
+    : [];
+  const detective = calls.length > 0 && calls.every((c) => c.verdict === "exact");
+
+  /* ----- Celebration (visual/audio only; runs once the flight and drop are over) ----- */
+  const ace = holed && strokes === 1;
+  const fanfareTier: sfx.FanfareTier = !holed
+    ? "over"
+    : ace
+      ? "ace"
+      : strokes < level.par
+        ? "under"
+        : strokes === level.par
+          ? "par"
+          : "over";
+  const confettiCount = !holed ? 0 : ace ? 60 : strokes - level.par <= -2 ? 40 : strokes - level.par === -1 ? 24 : 0;
+  const [reducedMotion] = useState(prefersReducedMotion);
+  useEffect(() => {
+    if (!finished || replay) return;
+    const id = setTimeout(() => sfx.fanfare(fanfareTier), 120);
+    return () => clearTimeout(id);
+  }, [finished, fanfareTier, replay]);
+
+  /**
+   * Open hole idx. Practice rolls a fresh pin. Daily rebuilds the date's seeded hole and
+   * replays its stored swings, so a refresh or revisit can't reroll the pin or the attempt.
+   */
+  const goTo = useCallback(
+    (idx: number, m: Mode = mode, date: string = today) => {
+      setLevelIdx(idx);
+      setFlight(null);
+      setFrozen(null);
+      setHold(null);
+      setNewBest(false);
+      if (m === "daily") {
+        const rec = readDaily(date).holes[idx];
+        const saved = rec?.shots ?? [];
+        const last = saved[saved.length - 1];
+        setHole(dailyHole(date, idx));
+        setShots(saved);
+        setGuesses(rec?.guesses ?? {});
+        setSettings(
+          last ? { values: { ...last.settings.values }, fns: { ...last.settings.fns } } : initSettings(LEVELS[idx]),
+        );
+        setReplay(rec?.score != null);
+        return;
+      }
+      setHole(generateHole(LEVELS[idx]));
+      setSettings(initSettings(LEVELS[idx]));
+      setShots([]);
+      setGuesses({});
+      setReplay(false);
+    },
+    [mode, today],
+  );
+
+  const switchMode = (m: Mode) => {
+    saveMode(m);
+    if (m === "daily") {
+      // Park the practice hole (pin, swings, guesses, controls) so coming back resumes it.
+      if (mode === "practice") practiceStash.current = { idx: levelIdx, hole, settings, shots, guesses };
+      const date = localDate();
+      const store = readDaily(date);
+      setToday(date);
+      setDaily(store);
+      setMode("daily");
+      goTo(firstOpenDaily(store), "daily", date);
+    } else {
+      setMode("practice");
+      const stash = practiceStash.current;
+      practiceStash.current = null;
+      if (stash) {
+        setLevelIdx(stash.idx);
+        setFlight(null);
+        setFrozen(null);
+        setHold(null);
+        setNewBest(false);
+        setHole(stash.hole);
+        setSettings(stash.settings);
+        setShots(stash.shots);
+        setGuesses(stash.guesses);
+        // A finished hole comes back quietly: no second fanfare, confetti or shake.
+        setReplay(stash.shots.some((x) => x.status === "in") || stash.shots.length >= MAX_SHOTS);
+        return;
+      }
+      const first = card.findIndex((v) => v === null);
+      goTo(first === -1 ? 0 : first, "practice");
+    }
+  };
+
+  // Daily: keep guesses with the stored hole. Typing is debounced; whatever is still
+  // pending is flushed once when leaving the hole, the mode or the page.
+  const pendingGuesses = useRef<{ today: string; idx: number; target: Point; guesses: Record<string, string> } | null>(null);
+  useEffect(() => {
+    if (mode !== "daily") return;
+    pendingGuesses.current = { today, idx: levelIdx, target: hole.target, guesses };
+    const id = setTimeout(() => {
+      flushDailyGuesses(pendingGuesses.current);
+      pendingGuesses.current = null;
+    }, 300);
+    return () => clearTimeout(id);
+  }, [mode, today, levelIdx, guesses, hole.target]);
+  useEffect(
+    () => () => {
+      // Cleanups run before the next render's effects, so this is still the hole being left.
+      flushDailyGuesses(pendingGuesses.current);
+      pendingGuesses.current = null;
+    },
+    [mode, today, levelIdx],
+  );
+
+  const dailyCard = useMemo(() => LEVELS.map((_, i) => daily.holes[i]?.score ?? null), [daily]);
+  const shownCard = mode === "daily" ? dailyCard : card;
+  const liveShare = shownCard.every((v) => v !== null)
+    ? mode === "daily"
+      ? shareText(today, dailyCard, LEVELS.map((_, i) => daily.holes[i] ?? null))
+      : shareText("Practice", card, history)
+    : "";
+  // While a swing is in the air, show the scoreboard as it was when it was hit.
+  const hideResult = !!flight && !!frozen;
+  const viewCard = hideResult ? frozen.card : shownCard;
+  const viewBest = hideResult ? frozen.best : best[levelIdx];
+  const viewShare = hideResult ? frozen.share : liveShare;
+  const listShots = flight ? shots.slice(0, -1) : shots;
+  const totalPlayed = viewCard.reduce<number>((a, v) => a + (v ?? 0), 0);
+  const parPlayed = viewCard.reduce<number>((a, v, i) => a + (v === null ? 0 : LEVELS[i].par), 0);
+  const allDone = viewCard.every((v) => v !== null);
 
   const swing = () => {
     if (busy) return;
+    sfx.unlock();
+    sfx.thwack();
     const { x, y } = computeShot(hole, settings);
     let status: Shot["status"] = "ok";
     if (!Number.isFinite(x) || !Number.isFinite(y)) status = "lost";
     else if (Math.hypot(x - target.x, y - target.y) <= level.radius) status = "in";
     else if (Math.abs(x) > PLANE || Math.abs(y) > PLANE) status = "ob";
     const snapshot = { values: { ...settings.values }, fns: { ...settings.fns } };
-    setShots((s) => [...s, { settings: snapshot, landing: { x, y }, status }]);
+    const shot: Shot = { settings: snapshot, landing: { x, y }, status };
+    const allShots = [...shots, shot];
+    setFrozen({ card: viewCard, best: viewBest, share: viewShare });
+    setShots(allShots);
+    const lip = status === "ok" && Math.hypot(x - target.x, y - target.y) < LIP_FACTOR * level.radius;
     setFlight({
       from: { x: 0, y: 0 },
       to: { x, y },
       lost: status === "lost",
+      status,
+      lip,
+      settle: settleMs(status, lip),
     });
     const nShots = shots.length + 1;
-    if (status === "in" || nShots >= MAX_SHOTS) {
-      const score = status === "in" ? strokes + 1 : MAX_SHOTS + 2;
-      setCard((c) => c.map((v, i) => (i === levelIdx ? score : v)));
+    const ended = status === "in" || nShots >= MAX_SHOTS;
+    const score = ended ? (status === "in" ? strokes + 1 : PICKED_UP) : null;
+    // Recorded at the swing that ends the hole; only shown once the hole is over.
+    const called =
+      ended &&
+      hole.hidden.length > 0 &&
+      hole.hidden.every((h) => {
+        const g = parseGuess(guesses[h.label]);
+        return g !== null && guessVerdict(g, h.value) === "exact";
+      });
+    if (mode === "daily") {
+      setDaily(patchDaily(today, levelIdx, { shots: allShots, target, score, guesses, detective: called }));
+    }
+    if (score !== null) {
+      if (mode === "practice") {
+        setCard((c) => c.map((v, i) => (i === levelIdx ? score : v)));
+        setHistory((h) => h.map((v, i) => (i === levelIdx ? { shots: allShots, target, score, detective: called } : v)));
+      }
       if (status === "in" && (best[levelIdx] === undefined || score < best[levelIdx])) {
+        if (best[levelIdx] !== undefined) setNewBest(true);
         saveBest({ ...best, [levelIdx]: score });
       }
     }
   };
 
-  const onFlightDone = () => setFlight(null);
+  const onFlightDone = () => {
+    setFlight(null);
+    setFrozen(null);
+  };
 
-  const totalPlayed = card.reduce<number>((a, v) => a + (v ?? 0), 0);
-  const parPlayed = card.reduce<number>((a, v, i) => a + (v === null ? 0 : LEVELS[i].par), 0);
-  const allDone = card.every((v) => v !== null);
+  // Landing sounds fire at touchdown; the cup sound waits for the visual drop (onCup).
+  const onLand = () => {
+    const s = shots[shots.length - 1];
+    if (!s || s.status === "in") return;
+    if (s.status === "ob") sfx.splash();
+    else if (s.status === "lost") sfx.vanish();
+    else if (Math.hypot(s.landing.x - target.x, s.landing.y - target.y) < LIP_FACTOR * level.radius) sfx.lipOut();
+    else sfx.thud(Math.min(1, Math.hypot(s.landing.x, s.landing.y) / PLANE));
+  };
+
+  /* ----- Fast controls: steppers and keyboard ----- */
+
+  /** Which control the nudge keys move (0 or 1); set by focusing or pressing a control row. */
+  const [activeControl, setActiveControl] = useState(0);
+  // Latest settings, so held stepper buttons and key repeats never step from a stale value.
+  const settingsRef = useRef(settings);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  /** Move control `idx` by k grid steps (a fn control cycles its options). */
+  const stepControl = (idx: number, k: number) => {
+    const c = level.free[idx];
+    if (!c || locked) return;
+    const cur = settingsRef.current;
+    let next: Settings;
+    if (c.kind === "fn") {
+      const n = c.options.length;
+      const at = Math.max(0, c.options.indexOf(cur.fns[c.name]));
+      const o = c.options[(((at + Math.sign(k)) % n) + n) % n];
+      next = { ...cur, fns: { ...cur.fns, [c.name]: o } };
+      sfx.tick(c.options.indexOf(o) / Math.max(1, n - 1));
+    } else {
+      const v = nudge(c, cur.values[c.name], k);
+      if (v === cur.values[c.name]) return;
+      next = { ...cur, values: { ...cur.values, [c.name]: v } };
+      sfx.tick((v - c.min) / (c.max - c.min));
+    }
+    settingsRef.current = next;
+    setSettings(next);
+  };
+
+  const restoreLast = () => {
+    const s = shots[shots.length - 1];
+    if (busy || !s) return;
+    setSettings({ values: { ...s.settings.values }, fns: { ...s.settings.fns } });
+  };
+
+  // The window listener is attached once and reads everything through this ref.
+  const live = useRef({ swing, stepControl, restoreLast, goTo, busy, locked, finished, holed, exploring, levelIdx, activeControl, level, mode });
+  useEffect(() => {
+    live.current = { swing, stepControl, restoreLast, goTo, busy, locked, finished, holed, exploring, levelIdx, activeControl, level, mode };
+  });
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      const t = e.target as HTMLElement | null;
+      const tag = t?.tagName;
+      const isRange = tag === "INPUT" && (t as HTMLInputElement).type === "range";
+      // Typing in guess boxes and number boxes stays untouched.
+      if ((tag === "INPUT" && !isRange) || tag === "TEXTAREA" || tag === "SELECT" || t?.isContentEditable) return;
+      const L = live.current;
+      const key = e.key;
+      // A keydown is a user gesture: let keyboard-only players hear nudges and swings.
+      sfx.unlock();
+      if (key === " " || key === "Enter") {
+        // A focused button keeps its native Space/Enter click.
+        if (tag === "BUTTON" || tag === "A") return;
+        e.preventDefault();
+        if (e.repeat) return;
+        if (!L.busy && !L.exploring) L.swing();
+        return;
+      }
+      const lower = key.length === 1 ? key.toLowerCase() : key;
+      switch (lower) {
+        case "ArrowLeft":
+        case "ArrowRight":
+        case "ArrowDown":
+        case "ArrowUp":
+        case "[":
+        case "]":
+        case "{":
+        case "}": {
+          // A focused range input already moves itself with the arrow keys.
+          if (isRange && key.startsWith("Arrow")) return;
+          if (L.locked) return;
+          e.preventDefault();
+          const dir = key === "ArrowLeft" || key === "ArrowDown" || key === "[" || key === "{" ? -1 : 1;
+          L.stepControl(L.activeControl, dir * (e.shiftKey ? 10 : 1));
+          return;
+        }
+        case "1":
+        case "2":
+          setActiveControl(Number(key) - 1);
+          return;
+        case "z":
+          L.restoreLast();
+          return;
+        case "n":
+          if (L.finished && L.levelIdx < LEVELS.length - 1) L.goTo(L.levelIdx + 1);
+          return;
+        case "r":
+          // The daily course has one pin per hole.
+          if (L.finished && L.mode === "practice") L.goTo(L.levelIdx);
+          return;
+        case "e":
+          if (L.finished && L.holed && !L.exploring) setHold(L.level.free[0].name);
+          return;
+        case "Escape":
+          if (L.exploring) setHold(null);
+          return;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const lastShot = flight ? null : shots[shots.length - 1];
+  const hc = useMemo(() => (flight ? null : hotCold(shots, target, level.radius)), [flight, shots, target, level.radius]);
+  const feedback: Feedback | null =
+    hc && hc.tier !== "in"
+      ? {
+          // An undefined shot never lands, so its callout floats over the tee it vanished from.
+          at: hc.tier === "lost" ? { x: 0, y: 0 } : placeOnPlane(hc.last.landing),
+          color: hc.color,
+          text: hc.text,
+          key: shots.length,
+          ripple: hc.tier !== "lost",
+        }
+      : null;
 
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
@@ -654,16 +1828,37 @@ function FunctionGolf() {
             the hole is over.
           </p>
         </div>
-        <div className="font-mono text-sm text-white/60">
+        <div className="flex items-center gap-3 font-mono text-sm text-white/60">
+          <MuteButton />
+          <span>
           Total <span className="text-white">{fmt(totalPlayed, 1)}</span>{" "}
           <span className="text-white/40">({relPar(totalPlayed - parPlayed)})</span>
+          </span>
         </div>
       </header>
+
+      {/* mode toggle */}
+      <div className="mb-3 inline-flex rounded-lg border border-white/10 p-0.5 font-mono text-xs" role="radiogroup" aria-label="Mode">
+        {(["practice", "daily"] as const).map((m) => (
+          <button
+            key={m}
+            type="button"
+            role="radio"
+            aria-checked={mode === m}
+            onClick={() => mode !== m && switchMode(m)}
+            className={`rounded-md px-3 py-1 transition-colors ${
+              mode === m ? "bg-emerald-400/15 text-white" : "text-white/50 hover:text-white"
+            }`}
+          >
+            {m === "practice" ? "Practice" : `Daily · ${mode === "daily" ? today : localDate()}`}
+          </button>
+        ))}
+      </div>
 
       {/* hole selector */}
       <nav className="mb-6 flex flex-wrap gap-2" aria-label="Holes">
         {LEVELS.map((l, i) => {
-          const sc = card[i];
+          const sc = viewCard[i];
           return (
             <button
               key={l.name}
@@ -688,14 +1883,42 @@ function FunctionGolf() {
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         {/* left: plane */}
-        <div className="relative">
-          <Plane level={level} hole={target} shots={shots} flight={flight} onFlightDone={onFlightDone} curve={curve} />
+        <div className={`relative ${finished && ace && !replay ? "gd-shake" : ""}`}>
+          <Plane
+            level={level}
+            hole={target}
+            shots={shots}
+            flight={flight}
+            onFlightDone={onFlightDone}
+            onLand={onLand}
+            onCup={sfx.cup}
+            curve={curve}
+            feedback={feedback}
+            ghost={ghost}
+          />
           {finished && !exploring && (
-            <div className="absolute inset-0 flex items-center justify-center rounded-2xl bg-black/55 backdrop-blur-[2px]">
-              <div className="mx-4 rounded-2xl border border-white/10 bg-[#111] p-6 text-center shadow-xl">
+            <div className="gd-fade-in absolute inset-0 flex items-center justify-center rounded-2xl bg-black/55 backdrop-blur-[2px]">
+              <div className="gd-pop-in mx-4 max-h-full overflow-y-auto rounded-2xl border border-white/10 bg-[#111] p-6 text-center shadow-xl">
                 {holed ? (
                   <>
-                    <p className="text-2xl font-bold text-white">{scoreName(strokes, level.par)}</p>
+                    {newBest && (
+                      <p className="mx-auto mb-2 w-fit rounded-full bg-amber-400 px-3 py-0.5 font-mono text-[11px] font-bold tracking-widest text-black uppercase">
+                        New best!
+                      </p>
+                    )}
+                    <p
+                      className={`text-2xl font-bold ${
+                        ace || strokes - level.par <= -3
+                          ? "text-amber-300"
+                          : strokes < level.par
+                            ? "text-emerald-300"
+                            : strokes === level.par
+                              ? "text-white"
+                              : "text-rose-300"
+                      }`}
+                    >
+                      {scoreName(strokes, level.par)}
+                    </p>
                     <p className="mt-1 font-mono text-sm text-white/60">
                       {fmt(strokes, 1)} strokes · par {level.par}
                     </p>
@@ -708,9 +1931,24 @@ function FunctionGolf() {
                     </p>
                   </>
                 )}
-                {hole.hidden.length > 0 && (
-                  <p className="mt-3 font-mono text-sm text-amber-200">
-                    {hole.hidden.map((h) => `${h.label} = ${fmt(h.value)}`).join(" · ")}
+                {calls.length > 0 && (
+                  <ul className="mt-3 space-y-0.5 font-mono text-sm text-amber-200 [perspective:400px]">
+                    {calls.map((c, i) => (
+                      <li key={c.label} className="gd-flip-in" style={{ animationDelay: `${200 + i * 150}ms` }}>
+                        {c.label} = {fmt(c.value)}
+                        {c.verdict === "exact" && <span className="ml-2 text-emerald-300">✓ called it</span>}
+                        {c.verdict === "close" && <span className="ml-2 text-amber-300/80">≈ you guessed {c.raw}</span>}
+                        {c.verdict === "miss" && <span className="ml-2 text-rose-300">✗ you guessed {c.raw}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {detective && (
+                  <p
+                    className="gd-flip-in mx-auto mt-2 w-fit rounded-full border border-emerald-300/40 px-3 py-0.5 font-mono text-[11px] text-emerald-300"
+                    style={{ animationDelay: `${200 + calls.length * 150}ms` }}
+                  >
+                    Detective: called every {calls.length > 1 ? "?" : "constant"}
                   </p>
                 )}
                 <div className="mt-4 flex flex-wrap justify-center gap-3">
@@ -723,13 +1961,15 @@ function FunctionGolf() {
                       Explore curves
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => goTo(levelIdx)}
-                    className="rounded-lg border border-white/15 px-4 py-2 text-sm text-white/70 hover:text-white"
-                  >
-                    New pin
-                  </button>
+                  {mode === "practice" && (
+                    <button
+                      type="button"
+                      onClick={() => goTo(levelIdx)}
+                      className="rounded-lg border border-white/15 px-4 py-2 text-sm text-white/70 hover:text-white"
+                    >
+                      New pin
+                    </button>
+                  )}
                   {levelIdx < LEVELS.length - 1 && (
                     <button
                       type="button"
@@ -742,11 +1982,15 @@ function FunctionGolf() {
                 </div>
                 {allDone && (
                   <p className="mt-4 font-mono text-sm text-white/70">
-                    Round complete: {fmt(totalPlayed, 1)} ({relPar(totalPlayed - parPlayed)})
+                    {mode === "daily" ? "Daily complete" : "Round complete"}: {fmt(totalPlayed, 1)} (
+                    {relPar(totalPlayed - parPlayed)}). Share it below.
                   </p>
                 )}
               </div>
             </div>
+          )}
+          {finished && confettiCount > 0 && !reducedMotion && !replay && (
+            <Confetti key={`${hole.target.x},${hole.target.y},${strokes}`} at={target} count={confettiCount} gold={ace} />
           )}
         </div>
 
@@ -759,7 +2003,7 @@ function FunctionGolf() {
               </h2>
               <span className="font-mono text-xs text-white/40">
                 par {level.par}
-                {best[levelIdx] !== undefined && ` · best ${fmt(best[levelIdx], 1)}`}
+                {viewBest !== undefined && ` · best ${fmt(viewBest, 1)}`}
               </span>
             </div>
             <GuessContext.Provider value={guessCtx}>
@@ -774,13 +2018,37 @@ function FunctionGolf() {
                 </div>
               </div>
             </GuessContext.Provider>
+            {!finished && hole.hidden.length > 0 && (
+              <p className="mt-3 text-[11px] text-white/40" aria-live="polite">
+                {!ghost ? (
+                  <>
+                    Guess every <span className="text-amber-300">?</span> (decimals, fractions or π) and a dashed amber ring shows
+                    where your theory says this swing lands.
+                  </>
+                ) : ghostMiss !== null && ghostMiss <= level.radius ? (
+                  <>Your model says this swing drops in. Swing to test it.</>
+                ) : (
+                  <>
+                    Your model says this misses by {fmt(ghostMiss ?? 0, 1)}. Swing to test it.
+                  </>
+                )}
+              </p>
+            )}
           </div>
 
           <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-5">
             <div className="space-y-4">
-              {level.free.map((c) =>
-                c.kind === "fn" ? (
-                  <div key={c.name} className="flex items-center gap-3" role="radiogroup" aria-label={`Choose ${c.name}`}>
+              {level.free.map((c, ci) => (
+                <div
+                  key={c.name}
+                  onFocusCapture={() => setActiveControl(ci)}
+                  onPointerDownCapture={() => setActiveControl(ci)}
+                  className={`-ml-3 border-l-2 pl-2.5 transition-colors ${
+                    activeControl === ci && !locked ? "border-emerald-400/50" : "border-transparent"
+                  }`}
+                >
+                {c.kind === "fn" ? (
+                  <div className="flex items-center gap-3" role="radiogroup" aria-label={`Choose ${c.name}`}>
                     <span className="w-5 font-mono text-lg italic text-rose-300">{c.name}</span>
                     <div className="flex flex-1 flex-wrap gap-2">
                       {c.options.map((o) => {
@@ -807,14 +2075,15 @@ function FunctionGolf() {
                   </div>
                 ) : (
                   <SliderControl
-                    key={c.name}
                     s={c}
                     value={settings.values[c.name]}
                     disabled={locked}
                     onChange={(n) => setSettings((s) => ({ ...s, values: { ...s.values, [c.name]: n } }))}
+                    onStep={(k) => stepControl(ci, k)}
                   />
-                ),
-              )}
+                )}
+                </div>
+              ))}
             </div>
             {exploring && sweep && hold ? (
               <div className="mt-5 space-y-3">
@@ -862,28 +2131,48 @@ function FunctionGolf() {
                 type="button"
                 onClick={swing}
                 disabled={busy}
-                className="rounded-xl bg-emerald-500 px-6 py-2.5 font-semibold text-black transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-xl bg-emerald-500 px-6 py-2.5 font-semibold text-black transition hover:bg-emerald-400 active:scale-95 motion-reduce:active:scale-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Swing
               </button>
             </div>
             )}
-            {lastShot && !holed && (
-              <p className="mt-3 font-mono text-xs text-white/50">
-                {lastShot.status === "lost"
-                  ? "Undefined at those settings: the ball vanished."
-                  : `Landed at (${fmt(lastShot.landing.x)}, ${fmt(lastShot.landing.y)})${
-                      lastShot.status === "ob" ? ", out of bounds" : ""
-                    }, ${fmt(Math.hypot(lastShot.landing.x - target.x, lastShot.landing.y - target.y))} from the pin.`}
-              </p>
+            <p className="mt-3 hidden font-mono text-[11px] text-white/30 sm:block">
+              {exploring
+                ? "←/→ nudge (Shift ×10) · 1/2 pick control · Esc done"
+                : finished
+                  ? `${levelIdx < LEVELS.length - 1 ? "N next hole" : ""}${mode === "practice" ? `${levelIdx < LEVELS.length - 1 ? " · " : ""}R new pin` : ""}${holed ? " · E explore" : ""}`
+                  : "Space swing · ←/→ or [ ] nudge (Shift ×10) · 1/2 pick control · Z last swing"}
+            </p>
+            {lastShot && !holed && hc && (
+              <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-xs text-white/50" aria-live="polite">
+                <span className="font-semibold" style={{ color: hc.color }}>
+                  {hc.text}
+                </span>
+                <span>
+                  {lastShot.status === "lost"
+                    ? "Undefined at those settings: the ball vanished."
+                    : `Landed at (${fmt(lastShot.landing.x)}, ${fmt(lastShot.landing.y)})${
+                        lastShot.status === "ob" ? ", out of bounds" : ""
+                      }, ${fmt(hc.dist ?? NaN)} from the pin.`}
+                </span>
+                {hc.delta !== null &&
+                  (Math.abs(hc.delta) < DELTA_EPS ? (
+                    <span className="rounded bg-white/5 px-1.5 py-0.5 text-white/45">same distance</span>
+                  ) : hc.delta < 0 ? (
+                    <span className="rounded bg-emerald-400/10 px-1.5 py-0.5 text-emerald-300">↓ {fmt(-hc.delta, 1)} closer</span>
+                  ) : (
+                    <span className="rounded bg-rose-400/10 px-1.5 py-0.5 text-rose-300">↑ {fmt(hc.delta, 1)} farther</span>
+                  ))}
+              </div>
             )}
           </div>
 
-              {shots.length > 0 && (
+              {listShots.length > 0 && (
                 <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-4">
                   <h3 className="mb-2 font-mono text-xs tracking-widest text-white/40 uppercase">Swings</h3>
-                  <ul className="max-h-40 space-y-1 overflow-y-auto font-mono text-xs">
-                    {shots.map((s, i) => (
+                  <ul className="max-h-56 space-y-1 overflow-y-auto font-mono text-xs">
+                    {listShots.map((s, i) => (
                       <li key={i}>
                         <button
                           type="button"
@@ -897,6 +2186,7 @@ function FunctionGolf() {
                             {" → "}
                             {s.status === "lost" ? "undefined" : `(${fmt(s.landing.x, 1)}, ${fmt(s.landing.y, 1)})`}
                           </span>
+                          {i > 0 && <SwingDelta level={level} prev={listShots[i - 1]} cur={s} />}
                         </button>
                       </li>
                     ))}
@@ -905,6 +2195,20 @@ function FunctionGolf() {
               )}
         </div>
       </div>
+
+      {/* Round summary and share grid: full width below the plane, never squeezed into the overlay. */}
+      {allDone && (
+        <section
+          aria-label={mode === "daily" ? "Daily course result" : "Round result"}
+          className="mt-6 flex flex-col items-center rounded-2xl border border-white/10 bg-white/[0.02] p-5 text-center"
+        >
+          <p className="font-mono text-sm text-white/70">
+            {mode === "daily" ? "Daily complete" : "Round complete"}: {fmt(totalPlayed, 1)} ({relPar(totalPlayed - parPlayed)})
+          </p>
+          <ShareButton text={viewShare} />
+          {mode === "daily" && <NextCourse date={today} onReady={() => switchMode("daily")} />}
+        </section>
+      )}
     </div>
   );
 }

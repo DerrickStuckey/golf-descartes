@@ -251,10 +251,20 @@ function formulas(level: Level, fixed: Env, hiding: Hiding): Formulas {
   };
 }
 
-const roundTo = (x: number, step: number) => {
+export const roundTo = (x: number, step: number) => {
   const r = Math.round(x / step) * step;
   return Math.round(r * 1000) / 1000;
 };
+
+/**
+ * Move a slider value by `k` steps, clamped to its range and snapped onto the same
+ * min + i*step grid (rounded to 1/1000) that hole generation checks for uniqueness.
+ */
+export function nudge(s: Slider, v: number, k: number): number {
+  const n = Math.round((s.max - s.min) / s.step);
+  const i = Math.min(n, Math.max(0, Math.round((v - s.min) / s.step) + k));
+  return Math.round((s.min + i * s.step) * 1000) / 1000;
+}
 const choose = <T,>(xs: T[], rng: () => number) => xs[Math.floor(rng() * xs.length)];
 
 function shotFor(level: Level, fixed: Env, { values, fns }: Settings) {
@@ -382,4 +392,49 @@ export function exploreCurve(hole: Hole, settings: Settings, sweep: Control): Cu
   }
   if (seg.length > 1) segments.push(seg);
   return { segments, dots: [], current };
+}
+
+/* ---------------- Daily course (seeded) ---------------- */
+
+/** Bump to invalidate stored dailies when LEVELS changes in a way that alters generation. */
+export const DAILY_SALT = "v1";
+
+/** Small, fast, seedable PRNG (mulberry32): the same seed gives the same stream everywhere. */
+export function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** FNV-1a 32-bit hash of a string (UTF-16 code units), as an unsigned integer. */
+export function hashSeed(str: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Hole `i` of the daily course for a local date (YYYY-MM-DD). Each hole has its own
+ * RNG stream, so the order of play doesn't matter. Only the RNG changes: generateHole
+ * still runs its accept / on-green / uniqueness checks, so there is still exactly one
+ * perfect setting. If a seed can't produce a hole, the next salt is tried.
+ */
+export function dailyHole(date: string, i: number): Hole {
+  let err: unknown;
+  for (let k = 0; k < 5; k++) {
+    try {
+      return generateHole(LEVELS[i], mulberry32(hashSeed(`gd-${DAILY_SALT}|${date}|${i}|${k}`)));
+    } catch (e) {
+      err = e;
+    }
+  }
+  throw err;
 }
